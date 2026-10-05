@@ -33,7 +33,7 @@ from omni.flux.stage_manager.plugin.widget.usd.base import (
 )
 from omni.flux.utils.common.menus import MenuGroup as _MenuGroup
 from omni.flux.utils.common.menus import MenuItem as _MenuItem
-from omni.flux.utils.common.prims import get_proto_from_prim as _get_proto_from_prim
+from omni.flux.utils.common.prims import get_proto_from_prim
 from omni.flux.utils.widget.resources import get_icons as _get_icons
 from pxr import Usd
 
@@ -72,7 +72,6 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
                                 "glyph": minus_icon_path,
                                 "onclick_fn": cls._remove_prim_nickname,
                                 "show_fn": cls._can_rename_prim_name,
-                                # Enable if a prim nickname exists only
                                 "enabled_fn": cls._has_prim_nickname,
                             },
                         ],
@@ -95,6 +94,7 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
 
     @classmethod
     def _remove_prim_nickname(cls, payload: dict):
+        """Remove the resolved source prim's project-layer nickname with undo support."""
         context = omni.usd.get_context(payload["context_name"])
         stage = context.get_stage()
         if not stage:
@@ -109,7 +109,7 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
         if not prim or not prim.IsValid():
             return
 
-        prim = _get_proto_from_prim(prim)
+        prim = get_proto_from_prim(prim)
         root_layer = stage.GetRootLayer()
         prop_path = prim.GetPath().AppendProperty(_LSS_NICKNAME)
         if not root_layer.GetPropertyAtPath(prop_path):
@@ -124,6 +124,7 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
 
     @classmethod
     def _has_prim_nickname(cls, payload: dict) -> bool:
+        """Return whether the resolved source has a removable project-layer nickname."""
         context = omni.usd.get_context(payload["context_name"])
         stage = context.get_stage()
         if not stage:
@@ -137,11 +138,9 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
 
         if not prim or not prim.IsValid():
             return False
-        prim = _get_proto_from_prim(prim)
-        attrs = [str(attr.GetName()) for attr in prim.GetAttributes()]
-        if _LSS_NICKNAME in attrs:
-            return bool(prim.GetAttribute(_LSS_NICKNAME).Get())
-        return False
+        prim = get_proto_from_prim(prim)
+        prop_path = prim.GetPath().AppendProperty(_LSS_NICKNAME)
+        return bool(stage.GetRootLayer().GetPropertyAtPath(prop_path))
 
     @classmethod
     def _change_prim_nickname(cls, payload: dict):

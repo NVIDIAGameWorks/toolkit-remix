@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, patch
 
 import omni.kit.app
 import omni.kit.commands
+import omni.kit.context_menu
 import omni.kit.test
 import omni.kit.undo
 from carb.settings import get_settings
@@ -80,11 +81,14 @@ from omni.flux.job_queue.core.handlers import get_apply_executor
 from omni.flux.job_queue.core.models import QueueJob, UsageSnapshot
 from omni.flux.job_queue.core.settings import JobQueueSettings
 from omni.flux.job_queue.widget import get_display_adapter_registry
+from omni.flux.prim_name.core import get_prim_name_core_instance
 from omni.flux.stage_manager.core.schema import StageManagerSchema
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem as _StageManagerTreeItem
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItemProxy as _StageManagerTreeItemProxy
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeModel as _StageManagerTreeModel
 from omni.flux.stage_manager.factory.plugins.tree_plugin import TreeRefreshResult
+from omni.flux.stage_manager.plugin.tree.usd.prim_groups import PrimGroupsModel
+from omni.flux.utils.common.menus import Menu, MenuGroup, MenuItem
 from omni.flux.stage_manager.plugin.widget.usd.base import (
     StageManagerStateWidgetPlugin as _StageManagerStateWidgetPlugin,
 )
@@ -100,6 +104,15 @@ from requests import Response
 class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
     FOCUS_IN_VIEWPORT_TOOLTIP_ENABLED = "Frame prim in the viewport (F)"
     FOCUS_IN_VIEWPORT_TOOLTIP_DISABLED = "The prim cannot be framed in the viewport"
+    SHARED_NICKNAME = "Shared nickname"
+    UNRELATED_NICKNAME = "Unrelated nickname"
+    SOURCE_NICKNAME = "Source nickname"
+    CAPTURE_NICKNAME = "Capture nickname"
+    REPLACEMENT_NICKNAME = "Replacement nickname"
+    PROJECT_NICKNAME = "Project nickname"
+    UNRELATED_PROPERTY = "unrelated"
+    SOURCE_PROPERTY_VALUE = "Keep source property"
+    INSTANCE_PROPERTY_VALUE = "Keep instance property"
 
     # Before running each test
     async def setUp(self):
@@ -219,126 +232,212 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
             instances.append(instance)
         return source, instances
 
-    async def test_restore_prim_nickname_resolves_source_for_row_and_selection_payloads(self):
+    def __create_nickname_item(self, prim):
+        root = _StageManagerTreeItem(display_name="RootNode", data=self.stage.GetPrimAtPath("/RootNode"))
+        group = _StageManagerTreeItem(display_name=prim.GetParent().GetName(), data=prim.GetParent())
+        group.parent = root
+        item = _StageManagerTreeItem(display_name=prim.GetName(), data=prim)
+        item.parent = group
+        return item
+
+    async def __show_restore_name_menu(self, model, item, expected_enabled):
+        registered_menus = omni.kit.context_menu.get_menu_dict(MenuGroup.SELECTED_PRIMS.value, "")
+        nickname_menus = [
+            menu
+            for menu in registered_menus
+            if isinstance(menu.get("name"), dict) and MenuItem.PRIM_NICENAME.value in menu["name"]
+        ]
+        self.assertEqual(len(nickname_menus), 1)
+        omni.kit.context_menu.get_instance().show_context_menu(
+            Menu.STAGE_MANAGER.value,
+            model.get_context_menu_payload(_StageManagerTreeItemProxy(item)),
+            nickname_menus,
+        )
+        await ui_test.human_delay()
+        menu = ui.Menu.get_current()
+        self.assertIsNotNone(menu)
+        nickname_menu = next(
+            child
+            for child in ui.Inspector.get_children(menu)
+            if isinstance(child, ui.Menu) and child.text == MenuItem.PRIM_NICENAME.value
+        )
+        restore_item = next(
+            child
+            for child in ui.Inspector.get_children(nickname_menu)
+            if isinstance(child, ui.MenuItem) and child.text == MenuItem.REMOVE_PRIM_NICENAME.value
+        )
+        self.assertEqual(restore_item.enabled, expected_enabled)
+
+    async def test_restore_prim_nickname_resolves_source_for_instance_and_source_rows(self):
+        """Restore either row's shared source nickname with undo and redo, preserving an unrelated selection."""
         source, instances = self.__create_nickname_prims()
         root_layer = self.stage.GetRootLayer()
         nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
         unrelated = self.stage.DefinePrim("/RootNode/meshes/mesh_FEDCBA0987654321", "Xform")
-        unrelated.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Unrelated nickname")
-        instance_item = _StageManagerTreeItem(display_name="Instance", tooltip="Instance", data=instances[0])
-        source_item = _StageManagerTreeItem(display_name="Source", tooltip="Source", data=source)
+        unrelated.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.UNRELATED_NICKNAME)
+        instance_item = self.__create_nickname_item(instances[0])
+        source_item = self.__create_nickname_item(source)
+        model = PrimGroupsModel(context_name="")
         window = ui.Window("TestRestorePrimNickname", width=400, height=100)
         try:
             with window.frame:
                 instance_item.build_widget()
 
-            for payload_kind, item in (
+            self.context.get_selection().set_selected_prim_paths([str(unrelated.GetPath())], False)
+            await ui_test.emulate_mouse_move(ui_test.Vec2(400, 200))
+            await ui_test.human_delay()
+            for row_kind, item in (
                 ("instance_row", instance_item),
                 ("source_row", source_item),
-                ("selected_instance", instance_item),
-                ("selected_source", source_item),
             ):
-                with self.subTest(payload_kind=payload_kind):
-                    self.assertTrue(instance_item.nickname_field.save_nickname("Shared nickname"))
+                with self.subTest(row_kind=row_kind):
+                    self.assertTrue(get_prim_name_core_instance(context_name="").set_nickname(instances[0].GetPath(), self.SHARED_NICKNAME))
                     self.assertIsNotNone(root_layer.GetPropertyAtPath(nickname_path))
-                    payload = {"context_name": "", "selected_paths": [str(item.data.GetPath())]}
-                    if payload_kind.endswith("_row"):
-                        payload["item"] = item
-                        payload["selected_paths"] = [str(unrelated.GetPath())]
-                    self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
 
-                    _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+                    # Restore the clicked row even while another source is selected.
+                    await self.__show_restore_name_menu(model, item, True)
+                    await ui_test.select_context_menu(
+                        f"{MenuItem.PRIM_NICENAME.value}/{MenuItem.REMOVE_PRIM_NICENAME.value}",
+                        offset=ui_test.Vec2(10, 10),
+                    )
+                    await ui_test.human_delay()
 
                     self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
-                    self.assertFalse(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+                    await self.__show_restore_name_menu(model, item, False)
+                    omni.kit.context_menu.close_menu()
+                    await ui_test.human_delay()
                     for instance in instances:
                         self.assertIsNone(
                             root_layer.GetPropertyAtPath(instance.GetPath().AppendProperty(constants.LSS_NICKNAME))
                         )
                         self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
-                    self.assertEqual(unrelated.GetAttribute(constants.LSS_NICKNAME).Get(), "Unrelated nickname")
+                    self.assertEqual(unrelated.GetAttribute(constants.LSS_NICKNAME).Get(), self.UNRELATED_NICKNAME)
 
+                    # Undo restores the shared nickname and makes restoration available again.
                     omni.kit.undo.undo()
+                    await ui_test.human_delay()
 
-                    self.assertEqual(root_layer.GetPropertyAtPath(nickname_path).default, "Shared nickname")
+                    self.assertEqual(root_layer.GetPropertyAtPath(nickname_path).default, self.SHARED_NICKNAME)
                     for instance in instances:
-                        self.assertEqual(instance.GetAttribute(constants.LSS_NICKNAME).Get(), "Shared nickname")
-                    self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+                        self.assertEqual(instance.GetAttribute(constants.LSS_NICKNAME).Get(), self.SHARED_NICKNAME)
+                    await self.__show_restore_name_menu(model, item, True)
+                    omni.kit.context_menu.close_menu()
+                    await ui_test.human_delay()
 
                     omni.kit.undo.redo()
+                    await ui_test.human_delay()
 
                     self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
                     for instance in instances:
                         self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
+                    await self.__show_restore_name_menu(model, item, False)
+                    omni.kit.context_menu.close_menu()
+                    await ui_test.human_delay()
         finally:
-            window.destroy()
+            omni.kit.context_menu.close_menu()
+            model.destroy()
+            await self.__destroy(window)
 
     async def test_restore_prim_nickname_ignores_empty_instance_opinion(self):
+        """Restore the source nickname through an instance row while retaining its empty nickname opinion."""
         source, instances = self.__create_nickname_prims()
-        source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Source nickname")
+        source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.SOURCE_NICKNAME)
         instances[0].CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("")
         root_layer = self.stage.GetRootLayer()
         instance_nickname_path = instances[0].GetPath().AppendProperty(constants.LSS_NICKNAME)
-        item = _StageManagerTreeItem(display_name="Instance", tooltip="Instance", data=instances[0])
-        payload = {"context_name": "", "selected_paths": [str(instances[0].GetPath())]}
-        self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
-        payload["item"] = item
-        self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+        item = self.__create_nickname_item(instances[0])
+        model = PrimGroupsModel(context_name="")
+        await arrange_windows()
+        await ui_test.emulate_mouse_move(ui_test.Vec2(400, 200))
+        await ui_test.human_delay()
+        try:
+            # The instance's empty opinion must not hide its source's restore action.
+            await self.__show_restore_name_menu(model, item, True)
+            await ui_test.select_context_menu(
+                f"{MenuItem.PRIM_NICENAME.value}/{MenuItem.REMOVE_PRIM_NICENAME.value}",
+                offset=ui_test.Vec2(10, 10),
+            )
+            await ui_test.human_delay()
 
-        _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
-
-        self.assertIsNone(root_layer.GetPropertyAtPath(source.GetPath().AppendProperty(constants.LSS_NICKNAME)))
-        self.assertEqual(root_layer.GetPropertyAtPath(instance_nickname_path).default, "")
-        self.assertFalse(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+            self.assertIsNone(root_layer.GetPropertyAtPath(source.GetPath().AppendProperty(constants.LSS_NICKNAME)))
+            self.assertEqual(root_layer.GetPropertyAtPath(instance_nickname_path).default, "")
+            await self.__show_restore_name_menu(model, item, False)
+        finally:
+            omni.kit.context_menu.close_menu()
+            model.destroy()
+            await ui_test.human_delay()
 
     async def test_restore_prim_nickname_preserves_other_layers_and_properties(self):
+        """Restore only the project nickname with reversible edits and disable restoration for inherited nicknames."""
         root_layer = self.stage.GetRootLayer()
         capture_layer = Sdf.Layer.CreateAnonymous("capture.usda")
         replacement_layer = Sdf.Layer.CreateAnonymous("replacement.usda")
         root_layer.subLayerPaths = [replacement_layer.identifier, capture_layer.identifier]
         with Usd.EditContext(self.stage, capture_layer):
             source, instances = self.__create_nickname_prims()
-            source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Capture nickname")
+            source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.CAPTURE_NICKNAME)
         with Usd.EditContext(self.stage, replacement_layer):
-            source.GetAttribute(constants.LSS_NICKNAME).Set("Replacement nickname")
-        source.GetAttribute(constants.LSS_NICKNAME).Set("Project nickname")
-        source.CreateAttribute("unrelated", Sdf.ValueTypeNames.String).Set("Keep source property")
-        instances[0].CreateAttribute("unrelated", Sdf.ValueTypeNames.String).Set("Keep instance property")
+            source.GetAttribute(constants.LSS_NICKNAME).Set(self.REPLACEMENT_NICKNAME)
+        source.GetAttribute(constants.LSS_NICKNAME).Set(self.PROJECT_NICKNAME)
+        source.CreateAttribute(self.UNRELATED_PROPERTY, Sdf.ValueTypeNames.String).Set(self.SOURCE_PROPERTY_VALUE)
+        instances[0].CreateAttribute(self.UNRELATED_PROPERTY, Sdf.ValueTypeNames.String).Set(
+            self.INSTANCE_PROPERTY_VALUE
+        )
         nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
         capture_before = capture_layer.ExportToString()
         replacement_before = replacement_layer.ExportToString()
         root_before = root_layer.ExportToString()
         self.stage.SetEditTarget(replacement_layer)
-        payload = {"context_name": "", "selected_paths": [str(instances[0].GetPath())]}
+        item = self.__create_nickname_item(instances[0])
+        model = PrimGroupsModel(context_name="")
+        await arrange_windows()
+        await ui_test.emulate_mouse_move(ui_test.Vec2(400, 200))
+        await ui_test.human_delay()
+        try:
+            # A different edit target must not redirect the project nickname removal.
+            await self.__show_restore_name_menu(model, item, True)
+            await ui_test.select_context_menu(
+                f"{MenuItem.PRIM_NICENAME.value}/{MenuItem.REMOVE_PRIM_NICENAME.value}",
+                offset=ui_test.Vec2(10, 10),
+            )
+            await ui_test.human_delay()
 
-        _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+            self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
+            self.assertEqual(source.GetAttribute(constants.LSS_NICKNAME).Get(), self.REPLACEMENT_NICKNAME)
+            self.assertEqual(source.GetAttribute(self.UNRELATED_PROPERTY).Get(), self.SOURCE_PROPERTY_VALUE)
+            self.assertEqual(instances[0].GetAttribute(self.UNRELATED_PROPERTY).Get(), self.INSTANCE_PROPERTY_VALUE)
+            self.assertEqual(capture_layer.ExportToString(), capture_before)
+            self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+            self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+            root_after = root_layer.ExportToString()
 
-        self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
-        self.assertEqual(source.GetAttribute(constants.LSS_NICKNAME).Get(), "Replacement nickname")
-        self.assertEqual(source.GetAttribute("unrelated").Get(), "Keep source property")
-        self.assertEqual(instances[0].GetAttribute("unrelated").Get(), "Keep instance property")
-        self.assertEqual(capture_layer.ExportToString(), capture_before)
-        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
-        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
-        root_after = root_layer.ExportToString()
+            # Inherited nicknames remain visible but provide no project opinion to restore.
+            await self.__show_restore_name_menu(model, item, False)
+            omni.kit.context_menu.close_menu()
+            await ui_test.human_delay()
+            omni.kit.undo.undo()
+            await ui_test.human_delay()
 
-        omni.kit.undo.undo()
+            self.assertEqual(root_layer.ExportToString(), root_before)
+            self.assertEqual(capture_layer.ExportToString(), capture_before)
+            self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+            self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+            await self.__show_restore_name_menu(model, item, True)
+            omni.kit.context_menu.close_menu()
+            await ui_test.human_delay()
 
-        self.assertEqual(root_layer.ExportToString(), root_before)
-        self.assertEqual(capture_layer.ExportToString(), capture_before)
-        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
-        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+            omni.kit.undo.redo()
+            await ui_test.human_delay()
 
-        omni.kit.undo.redo()
-
-        self.assertEqual(root_layer.ExportToString(), root_after)
-        self.assertEqual(capture_layer.ExportToString(), capture_before)
-        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
-        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
-        with patch.object(omni.kit.commands, "execute") as execute:
-            _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
-        execute.assert_not_called()
-        self.assertEqual(root_layer.ExportToString(), root_after)
+            self.assertEqual(root_layer.ExportToString(), root_after)
+            self.assertEqual(capture_layer.ExportToString(), capture_before)
+            self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+            self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+            await self.__show_restore_name_menu(model, item, False)
+        finally:
+            omni.kit.context_menu.close_menu()
+            model.destroy()
+            await ui_test.human_delay()
 
     async def __cleanup_directories(self):
         shutil.rmtree(self.remix_dir / constants.REMIX_MODS_FOLDER / self.project_path.parent.stem, ignore_errors=True)
