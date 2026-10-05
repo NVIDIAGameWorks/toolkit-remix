@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.0.1]
+### Fixed
+- Fixed Stage Manager nickname restoration to remove the resolved source prim's project-layer nickname with undo support and check that same source for menu enablement.
+
 ## [5.0.0]
 ### Added
 - Added an end-to-end test for the nickname on a Meshes header row.
@@ -40,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed
 - Used the shared `ProgressPopup.run_cancellable()` and `TaskTracker` to prepare and track ComfyUI jobs.
 
-## [3.1.8]
+## [5.0.1]
 ### Fixed
 - The ComfyUI submission action adds the valid items to the queue without a confirmation. A dialog shows only when no selected item is valid.
 - The ComfyUI submission action is disabled when the workflow has no Selected Texture or Selected Mesh input.

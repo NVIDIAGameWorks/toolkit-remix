@@ -21,6 +21,9 @@ __all__ = ["PrimRenameNameActionWidgetPlugin"]
 
 from typing import TYPE_CHECKING
 
+import omni.kit.commands
+import omni.usd
+from lightspeed.common.constants import LSS_NICKNAME as _LSS_NICKNAME
 from omni import ui
 from omni.flux.prim_name.core import get_prim_name_core_instance as _get_prim_name_core_instance
 from omni.flux.stage_manager.factory.plugins import StageManagerMenuMixin as _StageManagerMenuMixin
@@ -30,7 +33,9 @@ from omni.flux.stage_manager.plugin.widget.usd.base import (
 )
 from omni.flux.utils.common.menus import MenuGroup as _MenuGroup
 from omni.flux.utils.common.menus import MenuItem as _MenuItem
+from omni.flux.utils.common.prims import get_proto_from_prim as _get_proto_from_prim
 from omni.flux.utils.widget.resources import get_icons as _get_icons
+from pxr import Usd
 
 if TYPE_CHECKING:
     from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem, StageManagerTreeModel
@@ -90,12 +95,53 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
 
     @classmethod
     def _remove_prim_nickname(cls, payload: dict):
-        _get_prim_name_core_instance().clear_nickname(payload["item"].data.GetPath())
+        context = omni.usd.get_context(payload["context_name"])
+        stage = context.get_stage()
+        if not stage:
+            return
+
+        if "item" in payload and payload["item"].data:
+            path = payload["item"].data.GetPath()
+            prim = stage.GetPrimAtPath(path)
+        else:
+            path = str(payload["selected_paths"][0])
+            prim = stage.GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            return
+
+        prim = _get_proto_from_prim(prim)
+        root_layer = stage.GetRootLayer()
+        prop_path = prim.GetPath().AppendProperty(_LSS_NICKNAME)
+        if not root_layer.GetPropertyAtPath(prop_path):
+            return
+        with Usd.EditContext(stage, root_layer):
+            omni.kit.commands.execute(
+                "RemoveProperty",
+                prop_path=prop_path,
+                usd_context_name=payload["context_name"],
+                remove_from_layers=[root_layer],
+            )
 
     @classmethod
     def _has_prim_nickname(cls, payload: dict) -> bool:
-        prim = payload["item"].data
-        return bool(prim) and _get_prim_name_core_instance().has_nickname(prim.GetPath())
+        context = omni.usd.get_context(payload["context_name"])
+        stage = context.get_stage()
+        if not stage:
+            return False
+
+        if "item" in payload and payload["item"].data:
+            path = payload["item"].data.GetPath()
+        else:
+            path = str(payload["selected_paths"][0])
+        prim = stage.GetPrimAtPath(path)
+
+        if not prim or not prim.IsValid():
+            return False
+        prim = _get_proto_from_prim(prim)
+        attrs = [str(attr.GetName()) for attr in prim.GetAttributes()]
+        if _LSS_NICKNAME in attrs:
+            return bool(prim.GetAttribute(_LSS_NICKNAME).Get())
+        return False
 
     @classmethod
     def _change_prim_nickname(cls, payload: dict):

@@ -210,6 +210,136 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
             model.destroy()
             window.destroy()
 
+    def __create_nickname_prims(self):
+        source = self.stage.DefinePrim("/RootNode/meshes/mesh_1234567890ABCDEF", "Xform")
+        instances = []
+        for index in range(2):
+            instance = self.stage.DefinePrim(f"/RootNode/instances/inst_1234567890ABCDEF_{index}", "Xform")
+            instance.GetReferences().AddInternalReference(source.GetPath())
+            instances.append(instance)
+        return source, instances
+
+    async def test_restore_prim_nickname_resolves_source_for_row_and_selection_payloads(self):
+        source, instances = self.__create_nickname_prims()
+        root_layer = self.stage.GetRootLayer()
+        nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
+        unrelated = self.stage.DefinePrim("/RootNode/meshes/mesh_FEDCBA0987654321", "Xform")
+        unrelated.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Unrelated nickname")
+        instance_item = _StageManagerTreeItem(display_name="Instance", tooltip="Instance", data=instances[0])
+        source_item = _StageManagerTreeItem(display_name="Source", tooltip="Source", data=source)
+        window = ui.Window("TestRestorePrimNickname", width=400, height=100)
+        try:
+            with window.frame:
+                instance_item.build_widget()
+
+            for payload_kind, item in (
+                ("instance_row", instance_item),
+                ("source_row", source_item),
+                ("selected_instance", instance_item),
+                ("selected_source", source_item),
+            ):
+                with self.subTest(payload_kind=payload_kind):
+                    self.assertTrue(instance_item.nickname_field.save_nickname("Shared nickname"))
+                    self.assertIsNotNone(root_layer.GetPropertyAtPath(nickname_path))
+                    payload = {"context_name": "", "selected_paths": [str(item.data.GetPath())]}
+                    if payload_kind.endswith("_row"):
+                        payload["item"] = item
+                        payload["selected_paths"] = [str(unrelated.GetPath())]
+                    self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+
+                    _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+
+                    self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
+                    self.assertFalse(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+                    for instance in instances:
+                        self.assertIsNone(
+                            root_layer.GetPropertyAtPath(instance.GetPath().AppendProperty(constants.LSS_NICKNAME))
+                        )
+                        self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
+                    self.assertEqual(unrelated.GetAttribute(constants.LSS_NICKNAME).Get(), "Unrelated nickname")
+
+                    omni.kit.undo.undo()
+
+                    self.assertEqual(root_layer.GetPropertyAtPath(nickname_path).default, "Shared nickname")
+                    for instance in instances:
+                        self.assertEqual(instance.GetAttribute(constants.LSS_NICKNAME).Get(), "Shared nickname")
+                    self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+
+                    omni.kit.undo.redo()
+
+                    self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
+                    for instance in instances:
+                        self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
+        finally:
+            window.destroy()
+
+    async def test_restore_prim_nickname_ignores_empty_instance_opinion(self):
+        source, instances = self.__create_nickname_prims()
+        source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Source nickname")
+        instances[0].CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("")
+        root_layer = self.stage.GetRootLayer()
+        instance_nickname_path = instances[0].GetPath().AppendProperty(constants.LSS_NICKNAME)
+        item = _StageManagerTreeItem(display_name="Instance", tooltip="Instance", data=instances[0])
+        payload = {"context_name": "", "selected_paths": [str(instances[0].GetPath())]}
+        self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+        payload["item"] = item
+        self.assertTrue(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+
+        _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+
+        self.assertIsNone(root_layer.GetPropertyAtPath(source.GetPath().AppendProperty(constants.LSS_NICKNAME)))
+        self.assertEqual(root_layer.GetPropertyAtPath(instance_nickname_path).default, "")
+        self.assertFalse(_PrimRenameNameActionWidgetPlugin._has_prim_nickname(payload))
+
+    async def test_restore_prim_nickname_preserves_other_layers_and_properties(self):
+        root_layer = self.stage.GetRootLayer()
+        capture_layer = Sdf.Layer.CreateAnonymous("capture.usda")
+        replacement_layer = Sdf.Layer.CreateAnonymous("replacement.usda")
+        root_layer.subLayerPaths = [replacement_layer.identifier, capture_layer.identifier]
+        with Usd.EditContext(self.stage, capture_layer):
+            source, instances = self.__create_nickname_prims()
+            source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("Capture nickname")
+        with Usd.EditContext(self.stage, replacement_layer):
+            source.GetAttribute(constants.LSS_NICKNAME).Set("Replacement nickname")
+        source.GetAttribute(constants.LSS_NICKNAME).Set("Project nickname")
+        source.CreateAttribute("unrelated", Sdf.ValueTypeNames.String).Set("Keep source property")
+        instances[0].CreateAttribute("unrelated", Sdf.ValueTypeNames.String).Set("Keep instance property")
+        nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
+        capture_before = capture_layer.ExportToString()
+        replacement_before = replacement_layer.ExportToString()
+        root_before = root_layer.ExportToString()
+        self.stage.SetEditTarget(replacement_layer)
+        payload = {"context_name": "", "selected_paths": [str(instances[0].GetPath())]}
+
+        _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+
+        self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
+        self.assertEqual(source.GetAttribute(constants.LSS_NICKNAME).Get(), "Replacement nickname")
+        self.assertEqual(source.GetAttribute("unrelated").Get(), "Keep source property")
+        self.assertEqual(instances[0].GetAttribute("unrelated").Get(), "Keep instance property")
+        self.assertEqual(capture_layer.ExportToString(), capture_before)
+        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+        root_after = root_layer.ExportToString()
+
+        omni.kit.undo.undo()
+
+        self.assertEqual(root_layer.ExportToString(), root_before)
+        self.assertEqual(capture_layer.ExportToString(), capture_before)
+        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+
+        omni.kit.undo.redo()
+
+        self.assertEqual(root_layer.ExportToString(), root_after)
+        self.assertEqual(capture_layer.ExportToString(), capture_before)
+        self.assertEqual(replacement_layer.ExportToString(), replacement_before)
+        self.assertEqual(self.stage.GetEditTarget().GetLayer(), replacement_layer)
+        with patch.object(omni.kit.commands, "execute") as execute:
+            _PrimRenameNameActionWidgetPlugin._remove_prim_nickname(payload)
+        execute.assert_not_called()
+        self.assertEqual(root_layer.ExportToString(), root_after)
+
     async def __cleanup_directories(self):
         shutil.rmtree(self.remix_dir / constants.REMIX_MODS_FOLDER / self.project_path.parent.stem, ignore_errors=True)
         shutil.rmtree(self.project_path.parent / constants.REMIX_DEPENDENCIES_FOLDER, ignore_errors=True)
