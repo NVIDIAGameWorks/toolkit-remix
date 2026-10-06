@@ -72,10 +72,6 @@ After running with `--coverage`, look in `_testoutput/exttest_<sanitized_name>/`
 - `coverage.xml` — machine-readable report (line/branch coverage per file)
 - `htmlcov/index.html` — browsable HTML report
 
-The generated test report aggregates results already present in its output directory. For a report limited to one
-fresh run, pass `--/exts/omni.kit.test/testExtOutputPath="<absolute-path-to-new-output-directory>"` before `--` in the
-direct test-script command. Keep the new directory under `_testoutput/` so the report remains an ignored artifact.
-
 ---
 
 ## Test Infrastructure
