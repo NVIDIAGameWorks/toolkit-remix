@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.1.0]
+### Added
+- Added SQLAlchemy, Alembic, and aiosqlite to the shared pip archive.
+
 ## [4.0.0]
 ### Removed
 - Removed `fast-version`.

@@ -47,6 +47,9 @@ packages = [
     "six==1.17.0",                  # OSRB filed under: https://nvbugs/5484025
     "toml==0.10.2",                 # OSRB filed under: https://nvbugs/4575571
     "pillow==11.0.0",               # OSRB filed under: https://nvbugs/5254655
+    "sqlalchemy==2.0.41",           # OSRB filed under: https://nvbugs/7130216
+    "alembic==1.16.4",              # OSRB filed under: https://nvbugs/7130218
+    "aiosqlite==0.21.0",            # OSRB filed under: https://nvbugs/7130220
     "requests==2.31.0",             # OSRB filed under: https://nvbugs/4549153
 ]
 

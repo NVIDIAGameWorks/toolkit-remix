@@ -629,11 +629,13 @@ autodoc.default_options.exclude_members = [
 ]
 
 autodoc.mock_imports = [
+    "alembic", # comes from the flux pip archive, which the docs build environment does not resolve
     "fastapi",
     "fastmcp",
     "pydantic",
     "pygit2",
     "pyperclip",
+    "sqlalchemy", # the docs build environment resolves an older SQLAlchemy from omni.services.pip_archive
     "starlette",
     "omni.graph.tools", # uses carb.tokens.get_tokens_interface() at module level
     "omni.graph.ui", # uses carb.tokens.get_tokens_interface() at module level
