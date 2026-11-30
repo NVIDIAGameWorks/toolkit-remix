@@ -108,6 +108,8 @@ _consensus_*.json
 
 # ignore the cache
 data/cache
+# Python writes bytecode next to shipped scripts, for example the Alembic env.py in an extension data folder
+source/extensions/**/data/**/__pycache__/
 
 # vscode settings are copied and filled in from 'settings.json.template'
 .vscode/settings.json

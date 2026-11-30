@@ -1,0 +1,29 @@
+[package]
+version = "1.0.0"
+authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
+title = "Flux Database Core"
+description = "Centralized SQLite database lifecycle, session management, and change events for RTX Remix extensions"
+readme = "docs/README.md"
+changelog = "docs/CHANGELOG.md"
+category = "internal"
+keywords = ["database", "sqlite", "sqlalchemy", "orm"]
+icon = "data/icon.png"
+preview_image = "data/preview.png"
+
+[dependencies]
+"omni.flux.pip_archive" = {}
+"omni.flux.utils.common" = {}
+
+[[python.module]]
+name = "omni.flux.database.core"
+
+[[test]]
+dependencies = [
+    "omni.flux.tests.dependencies",
+]
+
+[[test]]
+name = "startup"
+dependencies = [
+    "omni.flux.tests.dependencies",
+]
