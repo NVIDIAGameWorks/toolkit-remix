@@ -64,10 +64,12 @@ class TestWidget(AsyncTestCase):
         self.layer_trees.append(layer_tree)
         return window, layer_tree
 
-    async def __setup_widget_with_tree(self, model: LayerModel | None = None, delegate: LayerDelegate | None = None):
+    async def __setup_widget_with_tree(
+        self, model: LayerModel | None = None, delegate: LayerDelegate | None = None, width: float = 400
+    ):
         await arrange_windows(topleft_window="Stage")
 
-        window = ui.Window("TestLayerTreeWindow", height=400, width=400)
+        window = ui.Window("TestLayerTreeWindow", height=400, width=width)
         with window.frame:
             layer_tree = LayerTreeWidget(context_name="", model=model, delegate=delegate)
 
@@ -80,6 +82,14 @@ class TestWidget(AsyncTestCase):
     async def __setup_widget(self, model: LayerModel | None = None, delegate: LayerDelegate | None = None):
         window, _ = await self.__setup_widget_with_tree(model=model, delegate=delegate)
         return window
+
+    async def __wait_until(self, condition, failure_message: str):
+        for _ in range(600):
+            result = condition()
+            if result:
+                return result
+            await ui_test.wait_n_updates(1)
+        raise AssertionError(failure_message)
 
     async def test_create_new_layer(self):
         root = self.stage.GetRootLayer()
@@ -226,6 +236,93 @@ class TestWidget(AsyncTestCase):
         # The UI should also have toggled again
         self.assertIsNotNone(lock_button)
         self.assertIsNone(unlock_button)
+
+    async def test_toggle_lock_after_narrowing_panel_updates_layer_state(self):
+        """Keep layer lock controls usable after narrowing a panel with a long layer name."""
+        # Open a real long-named edit layer so its active-layer background and action buttons are displayed.
+        layer_path = Path(self.temp_dir.name) / "replacement_layer_with_a_name_wider_than_the_editor_panel.usda"
+        layer = Sdf.Layer.CreateNew(layer_path.as_posix())
+        self.stage.GetRootLayer().subLayerPaths.append(layer.identifier)
+        self.stage.SetEditTarget(Usd.EditTarget(layer))
+        layers_state = layers.get_layers(self.context).get_layers_state()
+
+        window, _ = await self.__setup_widget_with_tree(width=800)
+
+        def wide_row_ready():
+            """Return the long-name row after it and its lock control have rendered."""
+            row = ui_test.find(f"{window.title}//Frame/**/Frame[*].tooltip=='{layer.identifier}'")
+            lock_button = ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Unlock'")
+            label = ui_test.find(f"{window.title}//Frame/**/Label[*].text=='{layer_path.name}'")
+            if (
+                window.frame.computed_width > 700
+                and row
+                and row.widget.computed_content_width > 0
+                and label
+                and label.widget.computed_content_width > 0
+                and lock_button
+                and lock_button.widget.computed_content_width > 0
+                and lock_button.widget.computed_content_height > 0
+            ):
+                return row
+            return None
+
+        row = await self.__wait_until(wide_row_ready, "The long-named layer and lock control did not render while wide")
+        name_scroll = row.find("**/ScrollingFrame[*].name=='TreePanelBackground'")
+        self.assertIsNotNone(name_scroll)
+        lock_button = ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Unlock'")
+
+        # Narrow the panel like dragging the Editor divider, without horizontally scrolling the tree.
+        window.width = 320
+        await self.__wait_until(
+            lambda: (
+                window.frame.computed_width < 400
+                and name_scroll.widget.scroll_x_max > 0
+                and lock_button.widget.computed_content_width > 0
+                and lock_button.widget.screen_position_x + lock_button.widget.computed_content_width
+                <= window.frame.screen_position_x + window.frame.computed_width
+            ),
+            "The narrow panel did not lay out a scrollable long layer name",
+        )
+
+        # Drag the name-scroll manipulator and confirm the long name scrolls independently of the action buttons.
+        manipulator = ui_test.find(
+            f"{window.title}//Frame/**/Rectangle[*].name=='PropertiesPaneSectionTreeManipulator'"
+        )
+        self.assertIsNotNone(manipulator)
+        previous_scroll_x = name_scroll.widget.scroll_x
+        await manipulator.drag_and_drop(manipulator.center + ui_test.Vec2(80, 0))
+        await ui_test.human_delay()
+        await self.__wait_until(
+            lambda: name_scroll.widget.scroll_x > previous_scroll_x,
+            "Dragging the name-scroll manipulator did not scroll the long layer name",
+        )
+
+        # Click the visible lock control; a button clipped beyond the panel cannot change the layer's state.
+        lock_button = ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Unlock'")
+        self.assertIsNotNone(lock_button)
+        self.assertFalse(layers_state.is_layer_locked(layer.identifier))
+        await lock_button.click()
+        await ui_test.human_delay()
+        await self.__wait_until(
+            lambda: (
+                layers_state.is_layer_locked(layer.identifier)
+                and ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Lock'")
+                and ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Lock'").widget.computed_content_width > 0
+            ),
+            "The layer did not lock and refresh its unlock control",
+        )
+        self.assertTrue(layers_state.is_layer_locked(layer.identifier))
+
+        # Unlock through the same narrow panel to confirm the refreshed control remains usable.
+        unlock_button = ui_test.find(f"{window.title}//Frame/**/Image[*].name=='Lock'")
+        self.assertIsNotNone(unlock_button)
+        await unlock_button.click()
+        await ui_test.human_delay()
+        await self.__wait_until(
+            lambda: not layers_state.is_layer_locked(layer.identifier),
+            "The layer did not unlock through the narrow panel",
+        )
+        self.assertFalse(layers_state.is_layer_locked(layer.identifier))
 
     async def test_initial_expansion_with_deep_edit_target(self):
         """Test that layers expand to show a deeply nested edit target."""

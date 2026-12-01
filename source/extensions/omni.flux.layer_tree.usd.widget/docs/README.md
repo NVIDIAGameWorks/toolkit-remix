@@ -1,10 +1,24 @@
-# Overview
+# Flux Layer Tree Widget
 
 This widget allows users to visualize and edit the different layers in the USD context.
 
 ![alt text](../data/images/preview.png)
 
-## Implementation
+## Responsibilities
+
+- Display and edit layer hierarchies in the supplied USD context.
+- Provide layer actions, including saving, locking, muting, and setting the edit target.
+- Keep action icons within the visible panel while layer names scroll independently.
+
+## Non-Responsibilities
+
+- Project-specific layer restrictions are supplied by callers through the model's callbacks.
+- The containing window and panel layout are owned by the embedding application.
+
+## Architecture
+
+`LayerTreeWidget` assembles the model and delegate inside a `ScrollingTreeWidget` with outer horizontal scrolling
+disabled. The delegate provides separate scrolling frames for layer names and places action icons beside them.
 
 The widget uses multiple components:
 - an item class

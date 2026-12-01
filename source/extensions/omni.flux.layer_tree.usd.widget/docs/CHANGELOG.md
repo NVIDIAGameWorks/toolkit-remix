@@ -2,6 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.15.9]
+### Fixed
+- Kept layer action icons within the visible panel while layer names scroll independently.
+
+### Changed
+- Strengthened narrow-panel regression coverage to wait for rendered controls and exercise layer-name scrolling.
+
 ## [1.15.8]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).
