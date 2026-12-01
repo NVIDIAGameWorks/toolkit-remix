@@ -195,6 +195,7 @@ class LayerTreeWidget:
                                 self._model,
                                 self._delegate,
                                 alternating_rows=False,
+                                horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
                                 row_height=self._delegate.row_height,
                                 select_all_children=False,
                                 frame_selection=False,
