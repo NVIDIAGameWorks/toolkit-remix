@@ -8,13 +8,14 @@ Lightspeed workspace extension that exposes `omni.flux.job_queue.widget` through
 - Wire the Flux `QueueWidget` to the shared queue and `ApplyExecutor`.
 - Register generic presentation for the reusable `TextureOptimizationJob`; product-specific producer details remain in
   their owning extensions.
-- Collect open-stage and closed-project USD dependencies for safe graph deletion.
+- Register the USD usage provider from `lightspeed.trex.asset_pipeline.core` for graph deletion.
 
 ## Non-Responsibilities
 
 - Persisting jobs, results, callback events, or execution state.
 - Rendering the generic queue tree, toolbar, filters, or details panel internals.
 - Owning product-specific Apply handlers or producer display adapters.
+- Discovering USD usage or deleting job files.
 - Loading application layouts.
 
 ## Architecture
@@ -28,7 +29,11 @@ Lightspeed workspace extension that exposes `omni.flux.job_queue.widget` through
   file actions to the graph row.
 - **Apply routing** uses the single runtime owned by `omni.flux.job_queue.core.handlers`; product extensions register
   exact handler classes for concrete jobs.
-- **`get_usage_snapshot`** collects open-stage root folders on the UI loop, then scans project files on a worker thread.
-  After the worker returns, it captures current open-stage dependencies on the UI loop and returns without another await.
-  A failed project scan prevents all published-output deletion because unread files can reference outputs in other projects.
-  The extension registers this async provider on the shared queue.
+- **USD usage** protects layers that open stages compose, their muted layers, and the files those layers refer to.
+  The provider follows layer references even when the stage does not compose the referenced layer.
+  It skips the capture layer. It reads other layers in the capture folder only if a project layer refers to them or
+  a stage mutes them.
+  The provider reports folders because the queue deletes whole folders. If the provider cannot read an existing layer,
+  it reports no verified project roots. The queue then keeps all published output folders.
+
+  **Warning:** A closed USD file that no open stage uses or refers to does not protect a job output.

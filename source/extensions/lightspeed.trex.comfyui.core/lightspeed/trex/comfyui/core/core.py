@@ -38,6 +38,7 @@ from lightspeed.common.constants import REGEX_INSTANCE_PATH, REGEX_IN_INSTANCE_P
 from lightspeed.trex.asset_pipeline.core.jobs import TextureOptimizationJob, add_asset_optimization_jobs
 from lightspeed.trex.asset_pipeline.core.jobs.apply_handler import SaveTextureMetadataHandler
 from lightspeed.trex.asset_pipeline.core.jobs.models import ReferenceTarget
+from lightspeed.trex.asset_pipeline.core.jobs.reference_apply import capture_reference_indices
 from lightspeed.trex.asset_pipeline.core.worker import run_in_worker_thread
 from omni.flux.job_queue.core import get_job_queue
 from omni.flux.job_queue.core.enums import JobState
@@ -1893,6 +1894,7 @@ class ComfyUICore:
         """
         total = len(candidates)
         graphs: list[JobGraph] = []
+        reference_indices = {}
         for index, (material, prim, owner_paths, owners, overrides) in enumerate(candidates):
             if is_cancelled is not None and is_cancelled():
                 break
@@ -1959,7 +1961,11 @@ class ComfyUICore:
                     context_name=self._context_name,
                     project_path=project_path,
                     edit_target_layer=edit_target_layer,
-                    reference_targets=owners,
+                    reference_targets=(
+                        capture_reference_indices(stage, owners, reference_indices)
+                        if mesh_output.apply_behavior is OutputApplyBehavior.REPLACE
+                        else owners
+                    ),
                     texture_targets=texture_targets,
                     mesh_apply_behavior=mesh_output.apply_behavior,
                 )

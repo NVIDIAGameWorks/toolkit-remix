@@ -29,6 +29,7 @@ from lightspeed.trex.asset_pipeline.core.jobs.models import (
     MeshOptimizationResult,
     PrepareOptimizationResult,
     ProcessedTexture,
+    ReferenceTarget,
     TextureLedgerEntry,
     TextureOptimizationItem,
     TextureOptimizationRequest,
@@ -38,6 +39,7 @@ from lightspeed.trex.asset_pipeline.core.metadata import MetadataApplyReceipt
 from lightspeed.trex.asset_pipeline.core.pipeline.enums import MetaStepOperation
 from omni.flux.asset_importer.core.data_models import TextureTypes
 from omni.flux.job_queue.core.serializer import deserialize, serialize
+from pxr import Sdf
 
 
 def _processed_texture() -> ProcessedTexture:
@@ -124,6 +126,7 @@ class TestCodecAssemblies(omni.kit.test.AsyncTestCase):
             texture_item,
             processed,
             texture_request,
+            ReferenceTarget("/World/Owner", Sdf.Reference("./a.usda"), "/project/mod.usda", 2),
             texture_result,
             texture_job,
             ledger_entry,
@@ -185,6 +188,20 @@ class TestCodecAssemblies(omni.kit.test.AsyncTestCase):
             legacy_item, TextureOptimizationItem("packed", pathlib.Path("packed.png"), TextureTypes.ROUGHNESS)
         )
         self.assertIsNone(legacy_item.channel)
+
+    async def test_released_reference_target_decodes_without_source_index(self):
+        """An older job still identifies its source even if it does not store the source position."""
+        # Arrange
+        reference = Sdf.Reference("./a.usda", "/Model")
+        target = ReferenceTarget("/World/Owner", reference, "/project/mod.usda", 1)
+        envelope = json.loads(serialize(target))
+        envelope["value"]["value"] = envelope["value"]["value"][:3]
+
+        # Act
+        restored = deserialize(json.dumps(envelope))
+
+        # Assert
+        self.assertEqual(restored, ReferenceTarget("/World/Owner", reference, "/project/mod.usda"))
 
     async def test_mesh_operation_codecs_reject_values_outside_pipeline_operation(self):
         """Reject saved operation skips with invalid container or member types."""

@@ -63,6 +63,48 @@ class TestAssetReplacementsCore(AsyncTestCase):
     async def tearDown(self):
         self.stage = None
 
+    def test_get_instance_from_mesh_nested_hash_keeps_capture_instance_and_suffix(self):
+        """Use the capture instance for both distinct and identical child hashes."""
+        for inner_hash in ("AAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBB"):
+            with self.subTest(inner_hash=inner_hash):
+                # Arrange
+                suffix = f"/ref_1/mesh_{inner_hash}/Cube"
+                mesh_path = f"{self.source_mesh_path}{suffix}"
+                instance_paths = [self.source_instance_path, self.dest_instance_path]
+
+                # Act
+                result = self.core.get_instance_from_mesh([mesh_path], instance_paths)
+
+                # Assert
+                self.assertEqual(result, [f"{self.source_instance_path}{suffix}"])
+
+    def test_get_instance_from_mesh_relative_capture_root_keeps_suffix(self):
+        """Map a relative path that starts with the capture name to the capture instance."""
+        # Arrange
+        mesh_path = "mesh_AAAAAAAAAAAAAAAA/Cube"
+        instance_paths = ["inst_AAAAAAAAAAAAAAAA_0"]
+
+        # Act
+        result = self.core.get_instance_from_mesh([mesh_path], instance_paths)
+
+        # Assert
+        self.assertEqual(result, ["inst_AAAAAAAAAAAAAAAA_0/Cube"])
+
+    def test_get_instances_from_mesh_path_nested_mesh_maps_to_outer_capture_instance(self):
+        """Find stage instances for the outer mesh, not for a hash-shaped child."""
+        for nested_name in ("mesh_BBBBBBBBBBBBBBBB_1_2", "inst_BBBBBBBBBBBBBBBB_1_2"):
+            with self.subTest(nested_name=nested_name):
+                # Arrange
+                suffix = f"/ref_1/{nested_name}/Cube"
+                mesh_path = f"{self.source_mesh_path}{suffix}"
+                UsdGeom.Mesh.Define(self.stage, mesh_path)
+
+                # Act
+                result = self.core.get_instances_from_mesh_path(mesh_path)
+
+                # Assert
+                self.assertEqual(result, {f"{self.source_instance_path}{suffix}"})
+
     def _clipboard_payload(self, **overrides) -> str:
         """Build a valid light clipboard payload with optional overrides."""
         payload = {

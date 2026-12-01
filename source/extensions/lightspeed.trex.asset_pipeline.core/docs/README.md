@@ -25,6 +25,7 @@ job queue frameworks. It contains no UI.
   handlers built on a reusable capture/write/revert utility. A consumer
   supplies its own handler in place of the default.
 - Lease isolated native USD contexts for model work.
+- Report which project files the Job Queue must keep when it deletes a graph.
 - Select legacy model shaders by material name. Names that match `translucent|glass|trans`
   without case sensitivity use Translucent. Other names use Opacity. glTF materials retain
   their alpha and transmission selection unless the name rule selects Translucent.
@@ -99,6 +100,8 @@ jobs, and persistence or Apply integration.
   keys.
 - `persistence_codecs.py` serializes immutable job values, default Apply handlers,
   and the `MetadataApplyReceipt` that SQLite stores.
+- `usage.py` exposes `get_usage_snapshot()`. It reads USD dependencies of open stages for Job Queue cleanup.
+  The Job Queue widget registers the provider. The queue core owns file counts and deletion.
 - `utils.py` contains `get_authoring_spec()`, `publish_remote_outputs()`, and
   the shared path helpers. The `pipeline` package does not re-export them.
 

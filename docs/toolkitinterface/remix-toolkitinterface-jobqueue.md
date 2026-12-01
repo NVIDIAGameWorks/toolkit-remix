@@ -100,12 +100,17 @@ closed.
 
 A graph row has these actions:
 
-- **Delete** removes the graph and its jobs after you confirm. Files in use stay with their whole folder.
-  Open projects and surviving jobs protect their input files. A closed USD file protects an output folder only
-  when the referring file is outside that folder. The Toolkit inspects USD files throughout each open project's
-  folder, except linked folders such as `deps`. Unused output folders are removed only in inspected open projects.
-  Applied queue files and remote outputs stay.
-  Project changes stay, but deleted jobs no longer offer **Revert**. You can also select graphs and press **Delete**.
+- **Delete** removes the graph and its jobs after you confirm. The Toolkit keeps whole folders that contain files in use.
+  It checks the USD layers that open stages compose, their muted layers, and the files that these layers refer to.
+  It does not read references from the capture layer or from layers in the capture folder that only the capture uses.
+  It also keeps files that surviving jobs use.
+  The Toolkit removes unused published output folders only in open projects and only if the scan is complete.
+  Applied files in queue storage and remote outputs stay. Project changes stay, but deleted jobs no longer offer
+  **Revert**. You can also select graphs and press **Delete**.
+
+  **Warning:** Before you confirm **Delete**, open any USD file that needs the output, or add it to an open project.
+  A closed USD file that no open stage uses or refers to does not protect a job output, even in the project folder.
+  A reference that exists only in the capture layer does not protect an output.
 - **Stop** replaces **Delete** while a stage of the graph runs. It stops the running stage, which then shows
   **Stopped**.
 - The actions of the job type, for example **Focus in Viewport**, **Open Workflow**, and **Retarget** for

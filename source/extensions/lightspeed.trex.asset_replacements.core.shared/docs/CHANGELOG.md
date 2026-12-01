@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.4.4]
+### Fixed
+- Fixed the instance path of a nested replacement prim: one capture-root match gives the instance hash and the path below it.
+
 ## [3.4.3]
 ### Added
 - Added validated light copy and paste operations for mesh asset, descendant, and instance destinations, with console success and failure messages.

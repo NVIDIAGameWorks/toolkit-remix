@@ -439,21 +439,16 @@ class SetupUI(_PropertyGroupExpansionMixin):
         elif item_light_assets or item_light_prims:  # light
             # if this is a light, we can transform the light by itself. So we should show the transform frame
             transform_prim_paths = [item.path for item in item_light_assets]
-            property_prim_paths = [item.path for item in item_light_assets]
-
-            for item in item_light_prims:
-                property_prim_paths.append(item.path)
-                if not self._current_instance_items:
-                    transform_prim_paths.append(item.path)
-                    continue
-
-                for instance_item in self._current_instance_items:
-                    to_select_path = re.sub(
-                        constants.REGEX_MESH_TO_INSTANCE_SUB,
-                        str(instance_item.prim.GetPath()),
-                        item.path,
+            light_prim_paths = [item.path for item in item_light_prims]
+            property_prim_paths = transform_prim_paths + light_prim_paths
+            if self._current_instance_items:
+                transform_prim_paths.extend(
+                    self._core.get_instance_from_mesh(
+                        light_prim_paths, [item.path for item in self._current_instance_items]
                     )
-                    transform_prim_paths.append(to_select_path)
+                )
+            else:
+                transform_prim_paths = property_prim_paths
 
             xformable_prims = self._core.filter_transformable_prims(transform_prim_paths)
             xformable_prims = list(dict.fromkeys(xformable_prims))

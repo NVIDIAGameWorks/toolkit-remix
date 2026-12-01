@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.1.1]
+### Fixed
+- Fixed `REGEX_MESH_TO_INSTANCE_SUB` to match complete capture prim names at the capture root, so a replacement asset with a nested prim that has a capture mesh name keeps its full instance path.
+
 ## [3.1.0]
 ### Added
 - Added `WindowNames.ASSET_MODIFIERS` for the Asset Modifiers window.

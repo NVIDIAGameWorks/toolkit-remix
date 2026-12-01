@@ -27,7 +27,12 @@ from lightspeed.trex.asset_pipeline.core import RemixAssetItem, RemixAssetPipeli
 from lightspeed.trex.asset_pipeline.core.jobs import build_asset_optimization_graph
 from lightspeed.trex.asset_pipeline.core.jobs.asset_replace_apply_handler import AssetReplaceApplyHandler
 from lightspeed.trex.asset_pipeline.core.jobs.asset_replace_apply_target import AssetReplaceApplyTarget
-from lightspeed.trex.asset_pipeline.core.jobs.models import MeshOptimizationRequest, ReferenceTarget
+from lightspeed.trex.asset_pipeline.core.jobs.models import (
+    MeshOptimizationRequest,
+    MeshOptimizationResult,
+    ReferenceTarget,
+    TextureOptimizationResult,
+)
 from lightspeed.trex.asset_pipeline.core.jobs.reference_apply import (
     reference_state,
     revert_references,
@@ -51,6 +56,7 @@ class TestReferenceE2E(omni.kit.test.AsyncTestCase):
         setup = Setup("")
         self.addCleanup(setup.destroy)
         with tempfile.TemporaryDirectory() as directory:
+            source_reference = Sdf.Reference("../source.usda")
             project_directory = pathlib.Path(directory) / "project"
             (project_directory / "layers").mkdir(parents=True)
             for name in ("source", "generated"):
@@ -66,7 +72,7 @@ class TestReferenceE2E(omni.kit.test.AsyncTestCase):
             )
             for in_place, path in enumerate(owners):
                 owner = UsdGeom.Xform.Define(edit, path).GetPrim()
-                owner.GetReferences().AddReference("../source.usda")
+                owner.GetReferences().AddReference(source_reference)
                 if in_place:
                     owner.CreateAttribute(constants.IS_REMIX_REF_ATTR, Sdf.ValueTypeNames.Bool).Set(True)
             layer.Save()
@@ -78,9 +84,11 @@ class TestReferenceE2E(omni.kit.test.AsyncTestCase):
                 # Open the project and process its generated asset so Apply can replace both original references.
                 await context.open_stage_async(str(project_directory / "project.usda"))
                 stage = context.get_stage()
-                targets = tuple(
-                    ReferenceTarget(path, Sdf.Reference("../source.usda"), layer.identifier) for path in owners
-                )
+                # Record the composed prims below each owner. Revert must give back these paths with no new child.
+                original_prims = {
+                    path: [str(prim.GetPath()) for prim in Usd.PrimRange(stage.GetPrimAtPath(path))] for path in owners
+                }
+                targets = tuple(ReferenceTarget(path, source_reference, layer.identifier) for path in owners)
                 target = AssetReplaceApplyTarget("", stage.GetRootLayer().identifier, layer.identifier, targets)
                 graph, job = build_asset_optimization_graph(
                     MeshOptimizationRequest(
@@ -137,10 +145,9 @@ class TestReferenceE2E(omni.kit.test.AsyncTestCase):
                             layer = Sdf.Layer.FindOrOpen(str(moved / "layers/mod.usda"))
                             output = (moved / pathlib.Path(output).relative_to(project_directory)).as_posix()
                             targets = tuple(
-                                ReferenceTarget(path, Sdf.Reference("../source.usda"), layer.identifier)
-                                for path in owners
+                                ReferenceTarget(path, source_reference, layer.identifier) for path in owners
                             )
-                            state, children = reference_state(stage, targets, output, replace=True)
+                            state, children = reference_state(stage, layer, targets, output, replace=True)
                             self.assertEqual(state, "applied")
                             with Usd.EditContext(stage, layer), omni.kit.undo.group():
                                 revert_references(
@@ -153,12 +160,77 @@ class TestReferenceE2E(omni.kit.test.AsyncTestCase):
                                 restored.get_job_snapshot(job.job_id).apply_disposition, ApplyDisposition.DECLINED
                             )
                         # Expect both restoration paths to remove the generated asset and restore every source.
-                        self.assertEqual(reference_state(stage, targets, output, replace=True)[0], "original")
+                        self.assertEqual(reference_state(stage, layer, targets, output, replace=True)[0], "original")
                         self.assertEqual(sum(prim.GetName() == "source" for prim in stage.Traverse()), len(owners))
+                        for path in owners:
+                            # Expect the source on the owner spec and the composed prim paths from before Apply.
+                            self.assertEqual(
+                                list(layer.GetPrimAtPath(path).referenceList.explicitItems),
+                                [source_reference],
+                            )
+                            self.assertEqual(
+                                [str(prim.GetPath()) for prim in Usd.PrimRange(stage.GetPrimAtPath(path))],
+                                original_prims[path],
+                            )
             finally:
                 # Release the executor and stage before temporary project files are removed.
                 if executor is not None:
                     await executor.shutdown()
+                await context.close_stage_async()
+
+    async def test_revert_preserves_unrelated_owner_reference_edits(self):
+        """Reject non-explicit reference edits before deletion and keep unrelated explicit references."""
+        context = omni.usd.get_context("")
+        with tempfile.TemporaryDirectory() as directory:
+            project_directory = pathlib.Path(directory)
+            owner_path = f"{constants.ROOTNODE_MESHES}/mesh_0123456789ABCDEF"
+            # Create a saved project with one source and two assets for Apply and the later edit.
+            for name in ("source", "generated", "unrelated"):
+                asset = Usd.Stage.CreateNew(str(project_directory / f"{name}.usda"))
+                asset.SetDefaultPrim(UsdGeom.Xform.Define(asset, "/Asset").GetPrim())
+                asset.GetRootLayer().Save()
+            project = Usd.Stage.CreateNew(str(project_directory / "project.usda"))
+            source = Sdf.Reference("./source.usda")
+            project.DefinePrim(owner_path, "Xform").GetReferences().AddReference(source)
+            layer = project.GetRootLayer()
+            layer.Save()
+            await context.open_stage_async(layer.identifier)
+            try:
+                # Apply writes an explicit empty list on the owner and creates one generated child.
+                owner = context.get_stage().GetPrimAtPath(owner_path)
+                target = AssetReplaceApplyTarget(
+                    "", layer.identifier, layer.identifier, (ReferenceTarget(owner_path, source, layer.identifier, 0),)
+                )
+                value = MeshOptimizationResult(
+                    (project_directory / "generated.usda").as_posix(), TextureOptimizationResult(())
+                )
+                handler = AssetReplaceApplyHandler()
+                receipt = await handler.capture_receipt(value, target)
+                await handler.apply(value, target, receipt)
+                (generated_child,) = owner.GetChildren()
+                generated_path = generated_child.GetPath()
+
+                # A prepend or append can allow weaker opinions. Revert must not reset the list or delete the child.
+                spec = layer.GetPrimAtPath(owner_path)
+                unrelated = Sdf.Reference("./unrelated.usda")
+                for edit in (
+                    Sdf.ReferenceListOp.Create(prependedItems=[unrelated]),
+                    Sdf.ReferenceListOp.Create(appendedItems=[unrelated]),
+                ):
+                    with self.subTest(edit=edit):
+                        spec.SetInfo(Sdf.PrimSpec.ReferencesKey, edit)
+                        edited_layer_text = layer.ExportToString()
+                        with self.assertRaisesRegex(ApplyExecutionError, "changed outside this job"):
+                            await handler.revert(value, target, receipt)
+                        self.assertEqual(layer.ExportToString(), edited_layer_text)
+                        self.assertTrue(context.get_stage().GetPrimAtPath(generated_path).IsValid())
+
+                # An explicit addition can stay in the list when Revert restores the source and deletes the child.
+                spec.referenceList.explicitItems = [unrelated]
+                await handler.revert(value, target, receipt)
+                self.assertEqual(list(spec.referenceList.explicitItems), [source, unrelated])
+                self.assertFalse(context.get_stage().GetPrimAtPath(generated_path).IsValid())
+            finally:
                 await context.close_stage_async()
 
     async def test_run_makes_asset_paths_and_references_relative(self):

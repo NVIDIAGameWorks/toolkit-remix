@@ -84,6 +84,8 @@ The queue owns that subscription; the product adapter handles its events and req
 refresh. Generic fallbacks do not expose persisted exception text or implementation class names.
 Graph labels always come from the persisted graph snapshot.
 
+Repeated Delete requests for the same selection use one file count and show one confirmation.
+
 Selected-graph Delete first renames every existing queue-owned `<database parent>/jobs/<job_id>` directory into
 same-volume inactive staging directories. All selected graphs are removed in one SQLite transaction; if staging or
 SQLite deletion fails, every directory is restored and every graph remains. After SQLite commits, staged files are
@@ -145,7 +147,9 @@ The submission must settle persistence before it propagates cancellation.
 The notifier posts once when the job reaches a terminal state.
 Registration reports an already-terminal job synchronously before it returns.
 For `DONE`, `summarize(job_id)` can return the result text.
-If no summary is available, the text is `graph name: state`.
+If no summary is available, the text is `graph name: state`, followed by the stored state reason when the job has one.
+A skipped or failed job thus reports why it did not finish.
+Status tooltips and result notifications replace known job IDs with `another job` and keep unrelated identifiers.
 `FAILED` uses `WARNING`. Other terminal states use `INFO`.
 After the notification, `on_result(message)` can update a caller-owned result field, such as **Last Run**.
 

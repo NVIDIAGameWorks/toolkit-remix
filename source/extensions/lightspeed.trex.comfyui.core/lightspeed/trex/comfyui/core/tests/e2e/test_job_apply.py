@@ -626,10 +626,16 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
 
     async def test_asset_workflow_replace_swaps_source_reference_with_one_undo_and_composed_revert(self) -> None:
         """A Replace asset workflow swaps the authored reference. One Undo restores the project. Revert restores
-        the source model as a Remix reference child, and a second Apply/Revert cycle keeps one model composed."""
+        the source model on the owner with its prim paths from before Apply, and a second Apply/Revert cycle keeps
+        one model composed."""
         stage, edit_layer = await self._open_project((_OWNER_A,))
         self._set_asset_workflow(OutputApplyBehavior.REPLACE)
         original_layer_text = edit_layer.ExportToString()
+        original_prim_paths = self._composed_prim_paths(stage)
+        mesh_path = f"{_OWNER_A}/Quad"
+        original_material, _ = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(mesh_path)).ComputeBoundMaterial()
+        original_material_path = original_material.GetPath()
+        self.assertEqual(original_material_path, Sdf.Path(_material_path(_OWNER_A)))
         interface, queue_job, _target = await self._submit_generation_graph([_OWNER_A])
         outputs = await self._run_queue(interface, queue_job)
         value = outputs[MeshOptimizationJob.OPTIMIZED_MESH]
@@ -664,17 +670,22 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             for _cycle in range(2):
                 await executor.revert(queue_job.job_id)
 
-                # Revert is composed-equivalent: the source model returns as a Remix reference child of its owner.
-                children = self._remix_reference_children(stage, _OWNER_A)
-                self.assertEqual(len(children), 1)
-                self.assertEqual(self._composed_reference_paths(children[0]), [source_model])
-                self.assertTrue(any(prim.IsA(UsdGeom.Mesh) for prim in Usd.PrimRange(children[0])))
+                # Revert puts the source model back on the owner: no Remix reference child, same prim paths as before.
+                self.assertEqual(self._remix_reference_children(stage, _OWNER_A), [])
+                owner = stage.GetPrimAtPath(_OWNER_A)
+                self.assertEqual(self._composed_reference_paths(owner), [source_model])
+                self.assertEqual(self._composed_prim_paths(stage), original_prim_paths)
+                mesh = stage.GetPrimAtPath(mesh_path)
+                self.assertTrue(mesh.IsA(UsdGeom.Mesh))
+                restored_material, _ = UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()
+                self.assertEqual(restored_material.GetPath(), original_material_path)
                 self.assertIsNone(edit_layer.GetAttributeAtPath(_ALBEDO_INPUT_A))
                 self.assertFalse(self._apply_keys_written(str(mesh_output)))
                 self.assertFalse(self._apply_keys_written(str(albedo_output)))
 
-                # Apply after Revert replaces the restored source child: exactly one model stays composed.
+                # Apply after Revert masks the source on the owner again: exactly one model stays composed.
                 await executor.apply(queue_job.job_id)
+                self.assertEqual(self._composed_reference_paths(owner), [])
                 children = self._remix_reference_children(stage, _OWNER_A)
                 self.assertEqual(len(children), 1)
                 self.assertEqual(self._composed_reference_paths(children[0]), [mesh_output.resolve()])
@@ -685,7 +696,8 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
     async def test_asset_workflow_replace_distinguishes_same_file_prim_paths(self) -> None:
         """Selected on a prim of one same-file reference preserves the other prim path through Apply and Revert."""
         stage, _edit_layer = await self._open_project((_OWNER_A,))
-        model_layer = Sdf.Layer.FindOrOpen(str(self._temp_path / "model.usda"))
+        source_model = (self._temp_path / "model.usda").resolve()
+        model_layer = Sdf.Layer.FindOrOpen(str(source_model))
         geometry_layer = Sdf.Layer.CreateNew(str(self._temp_path / "geometry.usda"))
         geometry_layer.TransferContent(model_layer)
         geometry_layer.Save()
@@ -698,6 +710,7 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
         owner.GetReferences().SetReferences(
             [Sdf.Reference("./model.usda", "/Quad"), Sdf.Reference("./model.usda", "/Other")]
         )
+        original_prim_paths = self._composed_prim_paths(stage)
         self._set_asset_workflow(
             OutputApplyBehavior.REPLACE,
             texture_behavior=OutputApplyBehavior.NONE,
@@ -718,17 +731,8 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             await executor.apply(queue_job.job_id)
             self._assert_generated_child(stage, _OWNER_A, mesh_output)
             await executor.revert(queue_job.job_id)
-            children = self._remix_reference_children(stage, _OWNER_A)
-            self.assertEqual(len(children), 1)
-            self.assertEqual(self._composed_reference_paths(children[0]), [(self._temp_path / "model.usda").resolve()])
-            self.assertEqual(
-                [reference.primPath for reference, _layer in omni.usd.get_composed_references_from_prim(children[0])],
-                [Sdf.Path("/Quad")],
-            )
-            self.assertEqual(
-                [reference.primPath for reference, _layer in omni.usd.get_composed_references_from_prim(owner)],
-                [Sdf.Path("/Other")],
-            )
+            # Revert puts the selected reference back on the owner, ahead of the other prim path, as before Apply.
+            self._assert_same_file_references_restored(stage, source_model, original_prim_paths)
             await executor.apply(queue_job.job_id)
             self._assert_generated_child(stage, _OWNER_A, mesh_output)
         finally:
@@ -749,6 +753,7 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
                 [Sdf.Reference("./model.usda", "/Quad"), Sdf.Reference("./model.usda", "/Other")]
             )
         stage.SetEditTarget(edit_layer)
+        original_prim_paths = self._composed_prim_paths(stage)
         self._set_asset_workflow(OutputApplyBehavior.REPLACE, texture_behavior=OutputApplyBehavior.NONE)
         interface, queue_job, target = await self._submit_generation_graph([_OWNER_A])
         self.assertEqual(len(target.reference_targets), 2)
@@ -762,20 +767,8 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             await executor.apply(queue_job.job_id)
             self._assert_generated_child(stage, _OWNER_A, mesh_output)
             await executor.revert(queue_job.job_id)
-            children = self._remix_reference_children(stage, _OWNER_A)
-            self.assertEqual(len(children), 2)
-            self.assertEqual(
-                [path for child in children for path in self._composed_reference_paths(child)],
-                [source_model, source_model],
-            )
-            self.assertEqual(
-                {
-                    reference.primPath
-                    for child in children
-                    for reference, _layer in omni.usd.get_composed_references_from_prim(child)
-                },
-                {Sdf.Path("/Quad"), Sdf.Path("/Other")},
-            )
+            # Revert puts both capture references back on the owner in their captured order. No child is added.
+            self._assert_same_file_references_restored(stage, source_model, original_prim_paths)
             await executor.apply(queue_job.job_id)
             self.assertEqual(self._composed_reference_paths(owner), [])
             self._assert_generated_child(stage, _OWNER_A, mesh_output)
@@ -949,6 +942,7 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             texture_behavior=OutputApplyBehavior.NONE,
             reference_selection=MeshReferenceSelection.SELECTED,
         )
+        original_prim_paths = self._composed_prim_paths(stage)
         original_layer_text = edit_layer.ExportToString()
         interface, queue_job, target = await self._submit_generation_graph([f"{_OWNER_A}/{selected_child}"])
         self.assertEqual(len(target.reference_targets), 1)
@@ -958,22 +952,19 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
         executor = ApplyExecutor(interface, handlers.get_registry())
         try:
             await executor.apply(queue_job.job_id)
-            self.assertEqual(set(self._composed_reference_paths(owner)), {unselected})
+            self.assertEqual(self._composed_reference_paths(owner), [unselected])
             self._assert_generated_child(stage, _OWNER_A, mesh_output)
             self.assertTrue(undo.undo())
             self.assertEqual(edit_layer.ExportToString(), original_layer_text)
             await executor.apply(queue_job.job_id)
             for _cycle in range(2):
                 await executor.revert(queue_job.job_id)
-                children = self._remix_reference_children(stage, _OWNER_A)
-                self.assertEqual(len(children), 1)
-                self.assertEqual(set(self._composed_reference_paths(owner)), {unselected})
-                self.assertEqual(
-                    set(self._composed_reference_paths(owner) + self._composed_reference_paths(children[0])),
-                    {source_a, source_b},
-                )
+                # Revert restores the selected source at its original position without a reference child.
+                self.assertEqual(self._remix_reference_children(stage, _OWNER_A), [])
+                self.assertEqual(self._composed_reference_paths(owner), [source_a, source_b])
+                self.assertEqual(set(self._composed_prim_paths(stage)), set(original_prim_paths))
                 await executor.apply(queue_job.job_id)
-                self.assertEqual(set(self._composed_reference_paths(owner)), {unselected})
+                self.assertEqual(self._composed_reference_paths(owner), [unselected])
                 self._assert_generated_child(stage, _OWNER_A, mesh_output)
         finally:
             await executor.shutdown()
@@ -1210,6 +1201,7 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
         child_owner = self._add_remix_reference_child(stage, edit_layer, Sdf.Reference("./model_b.usda"))
         self._set_asset_workflow(OutputApplyBehavior.REPLACE, texture_behavior=OutputApplyBehavior.NONE)
         mesh = stage.GetPrimAtPath(_OWNER_A)
+        original_prim_paths = self._composed_prim_paths(stage)
 
         submission = await self._core.prepare_submission([f"{_OWNER_A}/Quad"])
         interface = QueueInterface(str(self._temp_path / "queue.sqlite"))
@@ -1242,11 +1234,13 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             await executor.revert(jobs_by_owner[child_owner].job_id)
             await executor.revert(jobs_by_owner[_OWNER_A].job_id)
 
-            children = self._remix_reference_children(stage, _OWNER_A)
-            self.assertEqual(len(children), 2)
+            # Each source returns where Apply found it: on the mesh prim and on the existing child. No child is added.
+            self.assertEqual(
+                [str(child.GetPath()) for child in self._remix_reference_children(stage, _OWNER_A)], [child_owner]
+            )
             self.assertEqual(self._composed_reference_paths(stage.GetPrimAtPath(child_owner)), [source_b])
-            restored_child = next(child for child in children if str(child.GetPath()) != child_owner)
-            self.assertEqual(self._composed_reference_paths(restored_child), [source_a])
+            self.assertEqual(self._composed_reference_paths(mesh), [source_a])
+            self.assertEqual(self._composed_prim_paths(stage), original_prim_paths)
         finally:
             await executor.shutdown()
 
@@ -1321,13 +1315,11 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
         try:
             await executor.apply(queue_job.job_id)
             await executor.revert(queue_job.job_id)
-            restored = self._remix_reference_children(stage, _OWNER_A)
-            self.assertEqual(len(restored), 1)
-            source, _layer = omni.usd.get_composed_references_from_prim(restored[0])[0]
+            # Revert puts the source back on the owner. Then the user edits its customData by hand.
+            self.assertEqual(self._remix_reference_children(stage, _OWNER_A), [])
+            source, _layer = omni.usd.get_composed_references_from_prim(stage.GetPrimAtPath(_OWNER_A))[0]
             edited = Sdf.Reference(source.assetPath, source.primPath, source.layerOffset, {"external": "edit"})
-            edit_layer.GetPrimAtPath(restored[0].GetPath()).SetInfo(
-                Sdf.PrimSpec.ReferencesKey, Sdf.ReferenceListOp.Create([edited])
-            )
+            edit_layer.GetPrimAtPath(_OWNER_A).SetInfo(Sdf.PrimSpec.ReferencesKey, Sdf.ReferenceListOp.Create([edited]))
             edited_layer = edit_layer.ExportToString()
 
             with self.assertRaises(ApplyExecutionError) as error_context:
@@ -1539,9 +1531,10 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
 
             await executor.revert(queue_job.job_id)
 
-            children = self._remix_reference_children(stage, _OWNER_A)
-            self.assertEqual(len(children), 1)
-            composed = omni.usd.get_composed_references_from_prim(children[0])
+            # Revert puts the source back on the owner with its captured primPath and layerOffset. No child is added.
+            self.assertEqual(self._remix_reference_children(stage, _OWNER_A), [])
+            owner = stage.GetPrimAtPath(_OWNER_A)
+            composed = omni.usd.get_composed_references_from_prim(owner)
             self.assertEqual(len(composed), 1)
             restored, layer = composed[0]
             self.assertEqual(
@@ -1549,7 +1542,7 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             )
             self.assertEqual(restored.primPath, source_prim_path)
             self.assertEqual(restored.layerOffset, source_offset)
-            self.assertTrue(any(prim.IsA(UsdGeom.Mesh) for prim in Usd.PrimRange(children[0])))
+            self.assertTrue(any(prim.IsA(UsdGeom.Mesh) for prim in Usd.PrimRange(owner)))
         finally:
             await executor.shutdown()
 
@@ -1680,3 +1673,30 @@ class TestComfyUIJobApplyE2E(AsyncTestCase):
             owners_and_textures,
             [([_OWNER_A], "source_albedo.png"), ([_OWNER_B], "other_albedo.png")],
         )
+
+    def _assert_same_file_references_restored(
+        self, stage: Usd.Stage, source_model: pathlib.Path, original_prim_paths: list[str]
+    ) -> None:
+        """Check that Revert restores both references and their order on the owner with no new child."""
+        owner = stage.GetPrimAtPath(_OWNER_A)
+        self.assertEqual(self._remix_reference_children(stage, _OWNER_A), [])
+        self.assertEqual(
+            [
+                (
+                    pathlib.Path(Sdf.ComputeAssetPathRelativeToLayer(layer, reference.assetPath)).resolve(),
+                    reference.primPath,
+                )
+                for reference, layer in omni.usd.get_composed_references_from_prim(owner)
+            ],
+            [(source_model, Sdf.Path("/Quad")), (source_model, Sdf.Path("/Other"))],
+        )
+        self.assertEqual(self._composed_prim_paths(stage), original_prim_paths)
+
+    @staticmethod
+    def _composed_prim_paths(stage: Usd.Stage) -> list[str]:
+        """Return the composed prim paths under the fixture mesh and under its captured instance."""
+        return [
+            str(prim.GetPath())
+            for root in (_OWNER_A, _instance_path(_OWNER_A))
+            for prim in Usd.PrimRange(stage.GetPrimAtPath(root))
+        ]

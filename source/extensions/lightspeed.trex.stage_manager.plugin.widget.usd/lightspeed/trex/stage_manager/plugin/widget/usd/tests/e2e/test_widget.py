@@ -592,6 +592,7 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
                     )
                     self.assertIn("does not support this prim", incompatible.widget.tooltip)
                     owner = self.stage.GetPrimAtPath(mesh_path).GetParent()
+                    original_child_paths = {child.GetPath() for child in owner.GetAllChildren()}
                     [(source_reference, source_layer)] = usd.get_composed_references_from_prim(owner)
                     source_url = Path(
                         Sdf.ComputeAssetPathRelativeToLayer(source_layer, source_reference.assetPath)
@@ -682,9 +683,13 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
                     for actual, original in zip(output_extent, source_extent, strict=True):
                         self.assertTrue(Gf.IsClose(actual, original * 2.0, 1e-4), (actual, original))
 
-                    # 8. Revert restores the source model.
+                    # 8. Revert puts the source model back on its owner, as before Apply, and leaves no reference child.
                     await asyncio.wait_for(get_apply_executor().revert(mesh.job_id), 10)
-                    self.assertEqual(self.__remix_reference_urls(owner), [source_url])
+                    self.assertEqual({child.GetPath() for child in owner.GetAllChildren()}, original_child_paths)
+                    [(reference, layer)] = usd.get_composed_references_from_prim(owner)
+                    self.assertEqual(
+                        Path(Sdf.ComputeAssetPathRelativeToLayer(layer, reference.assetPath)).resolve(), source_url
+                    )
                 finally:
                     AssetModifierSubmitter.cancel_pending_submissions()
                     await asyncio.wait_for(get_apply_executor().wait_idle(), 30)

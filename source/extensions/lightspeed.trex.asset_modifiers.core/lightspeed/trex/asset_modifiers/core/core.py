@@ -27,6 +27,7 @@ from lightspeed.trex.asset_modifiers.factory import AssetModifierBase
 from lightspeed.trex.asset_modifiers.factory import get_instance as _get_asset_modifier_factory
 from lightspeed.trex.asset_pipeline.core.jobs.asset_replace_apply_target import AssetReplaceApplyTarget
 from lightspeed.trex.asset_pipeline.core.jobs.models import ReferenceTarget
+from lightspeed.trex.asset_pipeline.core.jobs.reference_apply import capture_reference_indices
 from lightspeed.trex.utils.common.prim_utils import find_prim_with_references, get_prototype
 from omni.flux.job_queue.core.job import JobGraph
 from omni.flux.utils.common.omni_url import OmniUrl
@@ -156,6 +157,7 @@ class AssetModifiersCore:
             output_directory = OmniUrl(OmniUrl(root_layer.identifier).parent_url) / REMIX_INGESTED_ASSETS_FOLDER
         graphs = []
         submitted_path_strings = set()
+        reference_indices = {}
         for source_url, path_keys in source_paths.items():
             paths = tuple(path_keys)
             job = modifier_type.job_type(
@@ -176,7 +178,9 @@ class AssetModifiersCore:
                     context_name=self._context_name,
                     project_path=root_layer.identifier,
                     edit_target_layer=stage.GetEditTarget().GetLayer().identifier,
-                    reference_targets=tuple(source_targets[source_url]),
+                    reference_targets=capture_reference_indices(
+                        stage, tuple(source_targets[source_url]), reference_indices
+                    ),
                 )
             # Like AI Tools, the graph has the modifier name only, so Job Queue filters stay short.
             graph = JobGraph(name=modifier.display_name)
