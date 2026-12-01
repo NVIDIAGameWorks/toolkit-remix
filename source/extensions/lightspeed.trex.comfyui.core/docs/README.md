@@ -114,7 +114,12 @@ Publishing after the project is closed or switched is not supported.
 Apply captures the project, edit layer, texture fields, and sidecar content before mutation. Reapply accepts only the
 original or applied state: every owner has a Remix reference child that composes the generated model (or, for a
 `ref_<id>` owner replaced in place, the owner itself composes it and carries this job's marker), or none does.
-A failed Apply undoes its undo group and restores the attempt metadata. Revert removes the generated children,
-restores the original texture fields, and restores each processed texture's prior sidecar. Revert of a Replace is
-composed-equivalent: the source model returns as a Remix reference child of its owner, or on the `ref_<id>` owner
-itself when Apply replaced it in place.
+A failed Apply undoes its undo group and restores the sidecar content. Revert restores the original texture fields
+and sidecars.
+
+For Replace on an ordinary owner, Revert deletes the generated child and restores the sources at their saved
+positions on the owner. Older jobs without positions restore their sources at the front of the list. On a
+`ref_<id>` owner replaced in place, Revert restores the source in the generated reference's slot.
+
+Revert preserves unrelated items in an ordinary owner's explicit reference list. If an edit changes an applied
+Replace owner's list type, Revert reports a conflict and leaves the project unchanged.

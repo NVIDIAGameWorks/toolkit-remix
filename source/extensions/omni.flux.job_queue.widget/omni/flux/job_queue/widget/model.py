@@ -28,6 +28,7 @@ from omni.flux.job_queue.core.interface import QueueInterface
 from omni.flux.job_queue.core.job import Job, JobProgress
 from omni.flux.job_queue.core.models import UsageSnapshot
 from omni.flux.utils.common import Event, EventSubscription
+from omni.flux.utils.common.task_tracker import TaskTracker
 from omni.flux.utils.widget.tree_widget.model import TreeModelBase
 from omni.kit.notification_manager import NotificationStatus, post_notification
 
@@ -49,10 +50,10 @@ from .constants import (
     SNAPSHOT_READ_ERRORS,
     TASK_SCHEDULING_ERRORS,
     TERMINAL_JOB_STATES,
-    UUID_TEXT_PATTERN,
 )
 from .enums import DisplayState
 from .queue_item import QueueGraphItem, QueueItem
+from .reason import format_reason
 from .row import Row
 
 __all__ = ("QueueModel",)
@@ -86,6 +87,7 @@ class QueueModel(TreeModelBase):
         self._search_text = ""
         self._busy_job_ids: dict[uuid.UUID, object] = {}
         self._background_tasks: set[asyncio.Task[None]] = set()
+        self._delete_inventories = TaskTracker()
         self._selected_items: list[QueueGraphItem | QueueItem] = []
         self._selection_changed_event = Event()
         self._reveal_item_event = Event()
@@ -231,10 +233,11 @@ class QueueModel(TreeModelBase):
                 graph.name = graph_snapshot.name
                 graph.position = graph_snapshot.position
                 graph.clear_children()
-            next_graphs.append(graph)
 
             for snapshot in graph_snapshot.jobs:
                 fresh_row = Row.from_snapshot(snapshot, self.interface)
+                if fresh_row is None:
+                    continue
                 child = remaining_items.pop(snapshot.job_id, None)
                 if child is None:
                     child = QueueItem(fresh_row, parent=graph)
@@ -242,6 +245,8 @@ class QueueModel(TreeModelBase):
                     child.row.update_from(fresh_row)
                     child.parent = graph
                 next_items.append(child)
+            if graph.children or not graph_snapshot.jobs:
+                next_graphs.append(graph)
 
         for child in remaining_items.values():
             child.parent = None
@@ -287,7 +292,11 @@ class QueueModel(TreeModelBase):
             self.refresh()
             return
         self._handler_availability.pop(job_id, None)
-        changed = child.row.update_from(Row.from_snapshot(snapshot, self.interface))
+        fresh_row = Row.from_snapshot(snapshot, self.interface)
+        if fresh_row is None:
+            self.refresh()
+            return
+        changed = child.row.update_from(fresh_row)
         parent = child.parent
         membership_changed = self._update_filter_membership(child)
         if changed or force_notify:
@@ -792,17 +801,16 @@ class QueueModel(TreeModelBase):
             return self._safe_reason(row.state_reason)
         return state.detail_tooltip or state.tooltip or ""
 
-    @staticmethod
-    def _safe_reason(reason: str) -> str:
-        """Remove durable identifiers from otherwise user-facing status text.
+    def _safe_reason(self, reason: str) -> str:
+        """Replace known job IDs in user-facing status text.
 
         Args:
-            reason: Persisted sanitized status reason.
+            reason: Stored status reason.
 
         Returns:
-            Reason with any UUID replaced by readable generic text.
+            Reason with known job IDs replaced by readable text.
         """
-        return UUID_TEXT_PATTERN.sub("another job", reason)
+        return format_reason(reason, self.has_item)
 
     def get_graph_state_tooltip(self, graph: QueueGraphItem) -> str:
         """Explain the decisive aggregate state and whether its child is hidden.
@@ -1053,14 +1061,27 @@ class QueueModel(TreeModelBase):
         self,
         graphs: tuple[QueueGraphItem, ...],
         on_complete: Callable[[int], None],
+        *,
+        deduplicate: bool = False,
     ) -> None:
         """Request an exact core-owned file count without blocking the UI thread.
+
+        With deduplication enabled, ignore repeat Delete gestures for the same selection during the count.
 
         Args:
             graphs: Graphs whose queue-owned output files should be counted.
             on_complete: Callback receiving the exact recursive regular-file count.
+            deduplicate: Ignore a repeated Delete gesture while its selection has an inventory in progress.
         """
-        self._retain_background_task(self._get_graphs_artifact_file_count(graphs, on_complete))
+        if deduplicate:
+            key = frozenset(graph.graph_id for graph in graphs)
+            task = self._delete_inventories.start(
+                key, lambda: self._get_graphs_artifact_file_count(graphs, on_complete)
+            )
+        else:
+            task = asyncio.ensure_future(self._get_graphs_artifact_file_count(graphs, on_complete))
+        if task is not None:
+            self._retain_background_task(task)
 
     async def _get_graphs_artifact_file_count(
         self,
@@ -1569,11 +1590,12 @@ class QueueModel(TreeModelBase):
         """
         token, job_ids = self._reserve_items(items)
         try:
-            task = self._retain_background_task(coroutine)
+            task = asyncio.ensure_future(coroutine)
         except TASK_SCHEDULING_ERRORS:
             coroutine.close()
             self._release_reservation(token, job_ids)
             raise
+        self._retain_background_task(task)
         task.add_done_callback(lambda settled: self._on_reserved_task_done(settled, token, job_ids))
         return task
 
@@ -1633,19 +1655,14 @@ class QueueModel(TreeModelBase):
             if self.has_item(job_id):
                 self.update_item(job_id, force_notify=True)
 
-    def _retain_background_task(self, coroutine: Coroutine[None, None, None]) -> asyncio.Task[None]:
-        """Retain and return one scheduled UI action until it settles.
+    def _retain_background_task(self, task: asyncio.Task[None]) -> None:
+        """Retain a scheduled UI action until it settles.
 
         Args:
-            coroutine: UI action to schedule on the current event loop.
-
-        Returns:
-            Retained task for optional caller synchronization.
+            task: Scheduled UI action to retain.
         """
-        task = asyncio.ensure_future(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._on_background_task_done)
-        return task
 
     def _on_background_task_done(self, task: asyncio.Task[None]) -> None:
         """Release a settled task and log unexpected failures.

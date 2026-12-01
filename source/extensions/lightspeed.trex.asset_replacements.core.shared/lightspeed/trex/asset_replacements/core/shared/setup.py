@@ -405,13 +405,17 @@ class Setup:
         )
 
     def get_instances_from_mesh_path(self, prim_path: str) -> set[str]:
-        instances = set()
-        instance_pattern = re.compile(constants.REGEX_INSTANCE_PATH)
-        for instance_path in _filter_prims_paths(lambda prim: bool(instance_pattern.match(str(prim.GetPath())))):
-            if Setup.get_prim_hash(instance_path) != Setup.get_prim_hash(prim_path):
-                continue
-            instances.add(constants.COMPILED_REGEX_MESH_TO_INSTANCE_SUB.sub(instance_path, prim_path))
-        return instances
+        """Map a mesh path to its capture instances in the stage."""
+
+        def is_capture_instance(prim: Usd.Prim) -> bool:
+            if not prim.GetName().startswith(constants.INSTANCE_NAME_PREFIX):
+                return False
+            path = str(prim.GetPath())
+            match = constants.COMPILED_REGEX_MESH_TO_INSTANCE_SUB.match(path)
+            return bool(match and match[3] == constants.INSTANCE_NAME_PREFIX and match.end() == len(path))
+
+        instance_paths = _filter_prims_paths(is_capture_instance, context_name=self._context_name)
+        return set(self.get_instance_from_mesh([prim_path], instance_paths))
 
     def get_textures_from_material_path(
         self, prim_path: str, texture_types: set[_TextureTypes] | None
@@ -1726,18 +1730,30 @@ class Setup:
 
     @staticmethod
     def get_instance_from_mesh(mesh_paths: list[str], instance_paths: list[str]) -> list[str]:
-        """Map mesh paths to supplied instances sharing the same Remix hash."""
+        """Map mesh paths to supplied instances of their capture roots."""
         if not mesh_paths or not instance_paths:
             return []
 
+        capture_pattern = constants.COMPILED_REGEX_MESH_TO_INSTANCE_SUB
         instances_by_hash: dict[str, list[str]] = {}
+        capture_roots = set()
         for instance_path in instance_paths:
-            instances_by_hash.setdefault(Setup.get_prim_hash(instance_path), []).append(instance_path)
+            if match := capture_pattern.match(instance_path):
+                instances_by_hash.setdefault(match[4], []).append(instance_path)
+                if match.end() == len(instance_path):
+                    capture_roots.add(instance_path)
 
-        instances = set()
+        instances = {}
         for mesh_path in mesh_paths:
-            for instance_path in instances_by_hash.get(Setup.get_prim_hash(mesh_path), ()):
-                instances.add(constants.COMPILED_REGEX_MESH_TO_INSTANCE_SUB.sub(instance_path, mesh_path))
+            if not (match := capture_pattern.match(mesh_path)):
+                continue
+            suffix = mesh_path[match.end() :]
+            for instance_path in instances_by_hash.get(match[4], ()):
+                if instance_path in capture_roots:
+                    instances[instance_path + suffix] = None
+                elif mesh_path == instance_path or mesh_path.startswith(instance_path + "/"):
+                    # A nested light represents itself, not a copy of the capture root.
+                    instances[mesh_path] = None
         return list(instances)
 
     def add_attribute(self, paths: list[str], attribute_name: str, value=None, prev_val=None, val_type=None):

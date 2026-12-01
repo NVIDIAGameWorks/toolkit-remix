@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [6.0.1]
+### Changed
+- Changed Revert of a Replace to put the source model back on its owner prim at its original position, so the owner and its instances keep their prim paths and material bindings from before Apply.
+
 ## [6.0.0]
 ### Added
 - Added persisted output folder ownership for ComfyUI jobs so queue cleanup can remove generated files.

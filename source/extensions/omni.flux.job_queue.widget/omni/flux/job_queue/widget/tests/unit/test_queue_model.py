@@ -26,8 +26,8 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from omni.flux.job_queue.core.enums import ApplyDisposition, ApplyOperation, JobState
 from omni.flux.job_queue.core.errors import JobError
-from omni.flux.job_queue.core.models import QueueGraphSnapshot, QueueJobSnapshot, UsageSnapshot
 from omni.flux.job_queue.core.job import Job, JobInputs, JobOutputs, JobProgress, JobProgressCallback
+from omni.flux.job_queue.core.models import QueueGraphSnapshot, QueueJobSnapshot, UsageSnapshot
 from omni.flux.job_queue.widget.constants import APPLY_FILTER_OPTIONS, PROBLEM_DISPLAY_STATES
 from omni.flux.job_queue.widget.enums import DisplayState
 from omni.flux.job_queue.widget.model import QueueModel
@@ -255,6 +255,26 @@ class TestQueueModel(AsyncTestCase):
         self.assertIn(("structure", None), events[1:])
         self.assertIsNotNone(selection_subscription)
         self.assertIsNotNone(model_changed_subscription)
+
+    async def test_refresh_drops_deleted_job_but_keeps_corrupt_job(self):
+        """A stale snapshot leaves no row, but a payload error marks the job as unavailable."""
+        # Arrange
+        deleted = _snapshot(graph_id=uuid.uuid4(), graph_position=0)
+        corrupt = _snapshot(graph_id=uuid.uuid4(), graph_position=1)
+        model = _model([_graph(deleted), _graph(corrupt)])
+        model.set_items_selected([model.all_graphs[0], model.all_items[0]])
+        model.interface.get_job.side_effect = [KeyError(f"Unknown job {deleted.job_id}"), KeyError("payload field")]
+
+        # Act
+        with patch("omni.flux.job_queue.widget.row.carb.log_error") as log_error:
+            model.refresh()
+
+        # Assert
+        self.assertEqual([root.graph_id for root in model.all_graphs], [corrupt.graph_id])
+        self.assertEqual([item.row.job_id for item in model.all_items], [corrupt.job_id])
+        self.assertEqual(model.selected_items, [])
+        self.assertIs(model.resolve_display_state(model.all_items[0].row), DisplayState.CORRUPTED)
+        log_error.assert_called_once_with(f"Failed to load queue job {corrupt.job_id}: 'payload field'")
 
     async def test_skipped_status_filter_includes_jobs_with_and_without_outputs(self):
         """The Skipped filter includes both skipped states and excludes completed siblings."""
@@ -537,22 +557,23 @@ class TestQueueModel(AsyncTestCase):
         self.assertNotIn(diagnostic.message, tooltip)
 
     async def test_failure_tooltip_removes_durable_job_identifier(self):
-        """Fallback status help replaces implementation UUIDs with readable text."""
+        """Replace a known UUIDv7 job ID and keep the asset path."""
         # Arrange
-        prerequisite_id = uuid.uuid4()
+        prerequisite_id = uuid.UUID("0193b22c-7f40-74b3-8d33-c7d4a1a07a51")
+        prerequisite = _snapshot(graph_id=uuid.uuid4(), job_id=prerequisite_id, state=JobState.FAILED)
+        asset_path = "textures/ebc6d993-82d8-425e-a90f-aa7bc727a218.png"
         snapshot = _snapshot(
             graph_id=uuid.uuid4(),
             state=JobState.SKIPPED,
-            state_reason=f"Skipped because prerequisite {prerequisite_id} failed.",
+            state_reason=f"{asset_path} was already processed by {prerequisite_id}.",
         )
-        model = _model([_graph(snapshot)])
+        model = _model([_graph(snapshot), _graph(prerequisite)])
 
         # Act
         tooltip = model.get_state_tooltip(model.all_items[0].row)
 
         # Assert
-        self.assertNotIn(str(prerequisite_id), tooltip)
-        self.assertIn("another job", tooltip)
+        self.assertEqual(tooltip, f"{asset_path} was already processed by another job.")
 
     async def test_skipped_job_with_outputs_is_displayed_as_completed(self):
         """A skipped job that produced outputs is a neutral completed state that exposes Apply controls."""
@@ -960,6 +981,51 @@ class TestQueueModel(AsyncTestCase):
         self.assertEqual(len(inventory_threads), 1)
         self.assertNotEqual(inventory_threads[0], ui_thread)
         self.assertEqual(counts, [2])
+
+    async def test_graph_artifact_file_count_preserves_independent_callbacks(self):
+        """Concurrent counts for different selections each report their result."""
+
+        async def check_callbacks(deduplicate: bool) -> None:
+            """Check callbacks for one deduplication mode."""
+            with self.subTest(deduplicate=deduplicate):
+                # Arrange
+                first = _snapshot(graph_id=uuid.uuid4(), graph_position=0)
+                second = _snapshot(graph_id=uuid.uuid4(), graph_position=1)
+                model = _model([_graph(first), _graph(second)])
+                first_root, second_root = model.all_graphs
+                started, release = asyncio.Event(), asyncio.Event()
+                first_counts, second_counts, repeated_counts = [], [], []
+
+                def count_files(graph_ids, _snapshot):
+                    """Return a different count for each graph."""
+                    return {(first.graph_id,): 1, (second.graph_id,): 2}[graph_ids]
+
+                async def provide_usage():
+                    """Keep the first request active until the other requests arrive."""
+                    started.set()
+                    await release.wait()
+                    return UsageSnapshot()
+
+                model.interface.usage_snapshot_provider = provide_usage
+                model.interface.get_graphs_artifact_file_count.side_effect = count_files
+
+                # Act
+                try:
+                    model.get_graphs_artifact_file_count((first_root,), first_counts.append, deduplicate=deduplicate)
+                    await asyncio.wait_for(started.wait(), 2)
+                    model.get_graphs_artifact_file_count((second_root,), second_counts.append, deduplicate=deduplicate)
+                    model.get_graphs_artifact_file_count((first_root,), repeated_counts.append, deduplicate=deduplicate)
+                finally:
+                    release.set()
+                    await model.wait_for_background_tasks()
+
+                # Assert
+                self.assertEqual(first_counts, [1])
+                self.assertEqual(second_counts, [2])
+                self.assertEqual(repeated_counts, [] if deduplicate else [1])
+
+        for deduplicate in (False, True):
+            await check_callbacks(deduplicate)
 
     async def test_graph_artifact_inventory_failure_reports_no_changes(self):
         """An incomplete file inventory prevents a destructive prompt or deletion."""

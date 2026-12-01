@@ -762,7 +762,7 @@ class QueueWidget:
         graphs = self.model.get_delete_action_graphs(graph)
         if self.model.can_delete_graphs(graphs):
             self.model.get_graphs_artifact_file_count(
-                graphs, lambda count: self._show_delete_graphs_prompt(graphs, count)
+                graphs, lambda count: self._show_delete_graphs_prompt(graphs, count), deduplicate=True
             )
 
     def _show_delete_graphs_prompt(self, graphs: tuple[QueueGraphItem, ...], file_count: int) -> None:

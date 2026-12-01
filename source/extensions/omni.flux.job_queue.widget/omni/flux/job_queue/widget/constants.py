@@ -204,9 +204,7 @@ OPERATION_ERRORS = (KeyError, OSError, RuntimeError, TypeError, ValueError)
 TASK_SCHEDULING_ERRORS = (RuntimeError, TypeError)
 
 LOG_TIMESTAMP_PATTERN = re.compile(r"^\[(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+)\]")
-UUID_TEXT_PATTERN = re.compile(
-    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}\b"
-)
+UUID_TEXT_PATTERN = re.compile(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 JOB_STATE_TO_DISPLAY: dict[JobState, DisplayState] = {
     JobState.UNKNOWN: DisplayState.CORRUPTED,

@@ -22,8 +22,10 @@ import dataclasses
 import pathlib
 import re
 import tempfile
+import threading
 import uuid
 from typing import ClassVar, NamedTuple
+from unittest.mock import patch
 
 import carb.input
 import carb.settings
@@ -81,8 +83,9 @@ from omni.flux.job_queue.widget.notifications import JobResultNotifier, post_sub
 from omni.flux.job_queue.widget.row import Row
 from omni.flux.job_queue.widget.target_label import TargetLabel
 from omni.flux.job_queue.widget.widget import QueueWidget
-from omni.kit.notification_manager import NotificationStatus, destroy_all_notifications, get_all_notifications
+from omni.kit.notification_manager import NotificationStatus, destroy_all_notifications, post_notification
 from omni.kit.test import AsyncTestCase
+from omni.kit.widget.prompt import PromptManager
 
 __all__ = ("TestQueueWidget",)
 
@@ -226,12 +229,17 @@ class _WidgetJob(Job):
         return JobOutputs({RESULT: self.value, DETAILS: self.details})
 
 
-class _FailedNotificationJob(Job):
-    """Fail a real queue execution before it produces outputs."""
+@dataclasses.dataclass
+class _NotificationJob(Job):
+    """Fail or skip during execution to exercise result reporting."""
+
+    output_skip_reason: str | None = None
 
     async def execute(self, _job_directory, _inputs, _progress_callback):
-        """Report a generation failure through the real executor."""
-        raise RuntimeError("Generation failed")
+        """Return a skip reason or report a failure through the executor."""
+        if self.output_skip_reason is None:
+            raise RuntimeError("Generation failed")
+        return JobOutputs(skip_reason=self.output_skip_reason)
 
 
 class _FittedTarget(NamedTuple):
@@ -543,6 +551,26 @@ class TestQueueWidget(AsyncTestCase):
         persistence.get_registry().unregister_codecs(_PERSISTENCE_CODECS)
         self._temporary_directory.cleanup()
         await ui_test.human_delay()
+
+    def _record_notifications(self, module: str) -> list[tuple[str, NotificationStatus]]:
+        """Record every notification a module posts during the test.
+
+        Args:
+            module: Widget module that posts the notifications.
+
+        Returns:
+            Live list of notification text and status pairs.
+        """
+        posted = []
+
+        def record_post(*args, **kwargs):
+            """Read the notification before Kit can remove it from the list."""
+            notification = post_notification(*args, **kwargs)
+            posted.append((notification.info.text, notification.info.status))
+            return notification
+
+        self.enterContext(patch(f"omni.flux.job_queue.widget.{module}.post_notification", new=record_post))
+        return posted
 
     def _submit_graph(self, name: str, *jobs: _WidgetJob) -> JobGraph:
         """Submit one real graph through the public queue API.
@@ -2025,17 +2053,22 @@ class TestQueueWidget(AsyncTestCase):
         await ui_test.human_delay()
         confirm_button = ui_test.find("Revert Applied Results//Frame/**/Button[*].name=='confirm_button'")
         self.assertIsNotNone(confirm_button)
+        posted = self._record_notifications("model")
         await confirm_button.click()
         await ui_test.human_delay()
         await self._widget.model.wait_for_background_tasks()
-        await ui_test.human_delay()
 
         self.assertIs(self._interface.get_job_snapshot(first.job_id).apply_disposition, ApplyDisposition.DECLINED)
         self.assertIs(self._interface.get_job_snapshot(second.job_id).apply_disposition, ApplyDisposition.APPLIED)
         self.assertEqual(_TestApplyHandler.reverted_targets, ["first"])
-        notification_text = [notification.info.text for notification in get_all_notifications()]
-        self.assertTrue(
-            any("reverted 1" in text and "skipped 1" in text for text in notification_text), notification_text
+        self.assertEqual(
+            posted,
+            [
+                (
+                    "Finished result choices for current filters: declined 0, reverted 1, skipped 1, and failed 0.",
+                    NotificationStatus.INFO,
+                )
+            ],
         )
 
     async def test_graph_expansion_survives_real_structural_queue_event(self):
@@ -2251,6 +2284,66 @@ class TestQueueWidget(AsyncTestCase):
         self.assertEqual(self._interface.get_graph_snapshots(), [])
         self.assertTrue(output.is_file())
 
+    async def test_delete_graph_repeated_before_prompt_starts_one_inventory(self):
+        """Repeat Delete during the worker's file count and remove the graph with one confirmation."""
+        # Submit a graph whose job folder holds one output file.
+        job = _WidgetJob(name="Generation")
+        graph = self._submit_graph("Repeated delete", job)
+        directory = self._interface.get_job_directory(job.job_id)
+        directory.mkdir(parents=True)
+        (directory / "result.bin").write_bytes(b"result")
+        title = "Delete Job Graph"
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        count_files = self._interface.get_graphs_artifact_file_count
+
+        def gated_count(*args):
+            """Hold the worker until the second Delete click finishes."""
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(timeout=10):
+                raise TimeoutError("The second Delete click did not finish")
+            return count_files(*args)
+
+        # Hold the file count in the worker so that the second click arrives while the first Delete is in progress.
+        with patch.object(self._interface, "get_graphs_artifact_file_count", side_effect=gated_count) as inventory:
+            try:
+                # Wait until the row shows an enabled Delete control.
+                deadline = loop.time() + 10
+                while loop.time() < deadline:
+                    delete_button = self._find(f"Image[*].identifier=='delete_graph_{graph.graph_id}'")
+                    if delete_button is not None:
+                        widget = delete_button.widget
+                        if widget.enabled and widget.computed_width > 0 and widget.computed_height > 0:
+                            break
+                    await ui_test.human_delay(1)
+                else:
+                    self.fail(f"Delete control for graph {graph.graph_id} is not ready")
+
+                # Click Delete, then click it again while the worker counts the files.
+                await delete_button.click()
+                await asyncio.wait_for(started.wait(), 2)
+                await delete_button.click()
+                release.set()
+                await self._widget.model.wait_for_background_tasks()
+                # Expect one file count and one prompt for both clicks.
+                inventory.assert_called_once_with((graph.graph_id,), UsageSnapshot())
+                labels = await self._wait_for_prompt(title)
+                self.assertTrue(any("1 output file" in label.widget.text for label in labels))
+                # Confirm and expect the queue to remove the graph, its job folder, and the prompt.
+                await ui_test.find(f"{title}//Frame/**/Button[*].name=='confirm_button'").click()
+                await self._widget.model.wait_for_background_tasks()
+                self.assertEqual(self._interface.get_graph_snapshots(), [])
+                self.assertFalse(directory.exists())
+                self.assertIsNone(PromptManager.query_prompt_by_title(title))
+            finally:
+                # Release the worker and remove a prompt that a failed assertion left open.
+                release.set()
+                try:
+                    await self._widget.model.wait_for_background_tasks()
+                finally:
+                    if prompt := PromptManager.query_prompt_by_title(title):
+                        prompt.destroy()
+
     async def test_delete_selected_graphs_uses_one_confirmation_and_removes_every_root(self):
         """Deleting a selected root applies one exact confirmation to every selected graph."""
         # Select two rendered roots, invoke one Delete action, and verify both graphs and folders disappear.
@@ -2358,69 +2451,90 @@ class TestQueueWidget(AsyncTestCase):
         scheduler_enabled = settings.scheduler_enabled
         settings.set_scheduler_enabled(False)
         callbacks, graphs = [], []
+        posted = self._record_notifications("notifications")
         claimed_jobs = []
         result_reported = asyncio.Event()
         known_graphs = {graph.graph_id for graph in queue.get_graph_snapshots()}
-        failure_codec = PersistenceCodec(
-            "tests.e2e.FailedNotificationJob",
-            _FailedNotificationJob,
-            lambda job: (job.job_id, job.name),
-            lambda values: _FailedNotificationJob(*values),
+        result_codec = PersistenceCodec(
+            "tests.e2e.NotificationJob",
+            _NotificationJob,
+            lambda job: (job.job_id, job.name, job.output_skip_reason),
+            lambda values: _NotificationJob(job_id=values[0], name=values[1], output_skip_reason=values[2]),
         )
-        persistence.get_registry().register_codecs((failure_codec,))
+        persistence.get_registry().register_codecs((result_codec,))
 
         def record_result(message: str) -> None:
-            """Record the consumer-visible result and release its completion wait."""
+            """Record the callback and release its completion wait."""
             callbacks.append(message)
             result_reported.set()
+
+        def check_posts(*expected):
+            """Check the count, text, and status of all posts since the last check."""
+            self.assertEqual(posted, list(expected))
+            posted.clear()
+            destroy_all_notifications()
+
+        async def execute_registered(job_id, message, status):
+            """Execute a registered job and check its one post and callback."""
+            result_reported.clear()
+            callback_count = len(callbacks)
+            claimed = queue.claim_runnable_jobs()
+            claimed_jobs.extend(claimed)
+            self.assertIn(job_id, claimed)
+            await JobExecutor(queue).execute(job_id)
+            await asyncio.wait_for(result_reported.wait(), 2)
+            check_posts((message, status))
+            self.assertEqual(callbacks[callback_count:], [message])
+
+        info, warning = NotificationStatus.INFO, NotificationStatus.WARNING
 
         try:
             # A partial submission posts one warning and leaves only the submitted graph in the queue.
             skipped = ("This material has no albedo texture.",) * 2
             binding = ApplyBinding(RESULT, _TestApplyHandler, _ApplyTarget("result"))
-            job = _WidgetJob(value=7, apply_binding=binding)
+            job = _WidgetJob(job_id=uuid.UUID("0193b22c-7f40-74b3-8d33-c7d4a1a07a51"), value=7, apply_binding=binding)
             graph = JobGraph(name="Notification workflow", jobs=[job])
             graph.bind(job, REQUEST, job.request)
             graphs.append(graph.graph_id)
             queue.submit(graph)
             post_submission_notification(1, skipped)
-            (notification,) = get_all_notifications()
-            self.assertEqual(
-                notification.info.text,
-                "Submitted 1 job(s) to the job queue. 2 item(s) were skipped: This material has no albedo texture.",
+            check_posts(
+                (
+                    "Submitted 1 job(s) to the job queue. 2 item(s) were skipped: This material has no albedo texture.",
+                    warning,
+                )
             )
-            self.assertEqual(notification.info.status, NotificationStatus.WARNING)
             self.assertEqual({graph.graph_id for graph in queue.get_graph_snapshots()}, known_graphs | set(graphs))
             self.assertFalse(ui.Workspace.get_window("No Jobs Created"))
-            destroy_all_notifications()
             notifier.register_graphs(
                 (graph,),
                 summarize=lambda job_id: f"Generated value {queue.get_job_outputs(job_id)[RESULT]}",
                 on_result=record_result,
             )
-            claimed = queue.claim_runnable_jobs()
-            claimed_jobs.extend(claimed)
-            self.assertIn(job.job_id, claimed)
-            await JobExecutor(queue).execute(job.job_id)
-            await asyncio.wait_for(result_reported.wait(), 2)
-            self.assertEqual(get_all_notifications()[0].info.status, NotificationStatus.INFO)
+            await execute_registered(job.job_id, "Generated value 7", info)
             self.assertTrue(queue.decline_apply(job.job_id))
             notifier.register(job.job_id, "Already complete")
+            check_posts(("Already complete: DONE", info))
 
-            # A failed generation reports once. It must not call a successful-result summary.
-            failed = _FailedNotificationJob()
-            graph = JobGraph(name="Failed generation", jobs=[failed])
-            graphs.append(graph.graph_id)
-            queue.submit(graph)
-            result_reported.clear()
-            notifier.register_graphs((graph,), summarize=callbacks.append, on_result=record_result)
-            claimed = queue.claim_runnable_jobs()
-            claimed_jobs.extend(claimed)
-            self.assertIn(failed.job_id, claimed)
-            await JobExecutor(queue).execute(failed.job_id)
-            await asyncio.wait_for(result_reported.wait(), 2)
-            self.assertIs(queue.get_job_snapshot(failed.job_id).state, JobState.FAILED)
-            self.assertEqual(get_all_notifications()[-1].info.status, NotificationStatus.WARNING)
+            asset_path = "textures/ebc6d993-82d8-425e-a90f-aa7bc727a218.png"
+            for name, state, skip_reason, reason, status in (
+                ("Failed generation", JobState.FAILED, None, "The job could not be completed.", warning),
+                (
+                    "Skipped generation",
+                    JobState.SKIPPED,
+                    f"{asset_path} was already processed by {job.job_id}.",
+                    f"{asset_path} was already processed by another job.",
+                    info,
+                ),
+            ):
+                with self.subTest(state=state):
+                    result_job = _NotificationJob(output_skip_reason=skip_reason)
+                    graph = JobGraph(name=name, jobs=[result_job])
+                    graphs.append(graph.graph_id)
+                    queue.submit(graph)
+                    notifier.register_graphs((graph,), summarize=callbacks.append, on_result=record_result)
+                    await execute_registered(result_job.job_id, f"{name}: {state}. {reason}", status)
+                    self.assertIs(queue.get_job_snapshot(result_job.job_id).state, state)
 
             # Deletion releases a pending registration without a result callback or notification.
             pending = _WidgetJob()
@@ -2430,16 +2544,13 @@ class TestQueueWidget(AsyncTestCase):
             queue.submit(graph)
             notifier.register(pending.job_id, graph.name, summarize=callbacks.append, on_result=callbacks.append)
             self.assertIn(pending.job_id, notifier._jobs)
+            results = list(callbacks)
             await asyncio.to_thread(queue.delete_graphs, (graph.graph_id,), UsageSnapshot())
             graphs.remove(graph.graph_id)
             await ui_test.human_delay()
             self.assertNotIn(pending.job_id, notifier._jobs)
-            self.assertEqual(
-                [item.info.text for item in get_all_notifications()],
-                ["Generated value 7", "Already complete: DONE", "Failed generation: FAILED"],
-            )
-            self.assertEqual(callbacks, ["Generated value 7", "Failed generation: FAILED"])
-            destroy_all_notifications()
+            check_posts()
+            self.assertEqual(callbacks, results)
             # Destroy the notifier before another pending job completes so no callback or notification survives.
             pending = _WidgetJob()
             graph = JobGraph(jobs=[pending])
@@ -2448,37 +2559,39 @@ class TestQueueWidget(AsyncTestCase):
             queue.submit(graph)
             notifier.register_graphs((graph,), summarize=callbacks.append, on_result=record_result)
             self.assertIn(pending.job_id, notifier._jobs)
+            posted_before = list(posted)
             notifier.destroy()
             self.assertEqual(notifier._jobs, {})
             claimed = queue.claim_runnable_jobs()
             claimed_jobs.extend(claimed)
             self.assertIn(pending.job_id, claimed)
             await JobExecutor(queue).execute(pending.job_id)
-            await ui_test.human_delay()
+            self.assertIs(queue.get_job_snapshot(pending.job_id).state, JobState.DONE)
             notifier.register(job.job_id, "After shutdown", on_result=callbacks.append)
-            self.assertEqual(
-                (get_all_notifications(), callbacks), ([], ["Generated value 7", "Failed generation: FAILED"])
-            )
+            await ui_test.human_delay()
+            self.assertEqual(posted, posted_before)
+            self.assertEqual(callbacks, results)
+            check_posts()
 
             # No jobs opens a modal prompt with the skip reason and adds no graph or notification.
             for reasons in ((), skipped):
                 post_submission_notification(0, reasons)
                 labels = await self._wait_for_prompt("No Jobs Created")
+                check_posts()
                 suffix = f"\n\n2 item(s) were skipped: {skipped[0]}" if reasons else ""
                 self.assertIn(f"No jobs were added to the job queue.{suffix}", [label.widget.text for label in labels])
                 self.assertTrue(ui.Workspace.get_window("No Jobs Created").flags & ui.WINDOW_FLAGS_MODAL)
-                self.assertEqual(
-                    (get_all_notifications(), {graph.graph_id for graph in queue.get_graph_snapshots()}),
-                    ([], known_graphs | set(graphs)),
-                )
+                self.assertEqual({graph.graph_id for graph in queue.get_graph_snapshots()}, known_graphs | set(graphs))
                 await ui_test.find("No Jobs Created//Frame/**/Button[*].text=='Okay'").click()
         finally:
             notifier.destroy()
+            if prompt := PromptManager.query_prompt_by_title("No Jobs Created"):
+                prompt.destroy()
             try:
                 queue.release_scheduled_jobs(claimed_jobs)
                 queue.delete_graphs(graphs, UsageSnapshot())
             finally:
-                persistence.get_registry().unregister_codecs((failure_codec,))
+                persistence.get_registry().unregister_codecs((result_codec,))
                 settings.set_scheduler_enabled(scheduler_enabled)
 
     async def test_successful_execution_log_is_visible_in_job_details_at_completion(self):
@@ -2820,8 +2933,6 @@ class TestQueueWidget(AsyncTestCase):
         self._complete(applied)
         await self._apply_executor.apply(applied.job_id)
         await ui_test.human_delay()
-        destroy_all_notifications()
-        await ui_test.human_delay()
 
         await self._open_filter_popup()
         await self._scroll_filter_popup_to_bottom()
@@ -2833,19 +2944,23 @@ class TestQueueWidget(AsyncTestCase):
         self.assertIsNotNone(decline_button)
         self.assertTrue(decline_button.widget.enabled)
         self.assertEqual([item.row.name for item in self._widget.model.visible_job_items], ["Pending result"])
+        posted = self._record_notifications("model")
         await decline_button.click()
         await self._wait_for_disposition(pending.job_id, ApplyDisposition.DECLINED)
         await self._widget.model.wait_for_background_tasks()
-        await ui_test.human_delay()
 
         pending_snapshot = self._interface.get_job_snapshot(pending.job_id)
         applied_snapshot = self._interface.get_job_snapshot(applied.job_id)
-        notifications = get_all_notifications()
-        notification_text = [notification.info.text for notification in notifications]
         self.assertIs(pending_snapshot.apply_disposition, ApplyDisposition.DECLINED)
         self.assertIs(applied_snapshot.apply_disposition, ApplyDisposition.APPLIED)
-        self.assertTrue(
-            any("declined 1" in text and "skipped 0" in text for text in notification_text), notification_text
+        self.assertEqual(
+            posted,
+            [
+                (
+                    "Finished result choices for current filters: declined 1, reverted 0, skipped 0, and failed 0.",
+                    NotificationStatus.INFO,
+                )
+            ],
         )
 
     async def test_status_filter_without_matches_shows_no_match_overlay(self):

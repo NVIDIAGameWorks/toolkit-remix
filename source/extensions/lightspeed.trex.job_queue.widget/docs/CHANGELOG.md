@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.0.0]
+### Changed
+- **Breaking:** Job graph Delete is faster on large projects. It keeps only the outputs that open stages use: their layers, their muted layers, and the files that these layers refer to. A USD file that no open stage refers to no longer keeps a job output. The usage provider moved to `lightspeed.trex.asset_pipeline.core`.
+
 ## [1.2.0]
 ### Added
 - Added USD dependency snapshots for graph cleanup that preserves project assets in use, including references from closed USD files in project subfolders. Job Details uses the shared workspace default window size.

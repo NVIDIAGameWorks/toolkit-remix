@@ -23,6 +23,7 @@ __all__ = [
     "apply_atomically",
     "apply_references",
     "asset_metadata_paths",
+    "capture_reference_indices",
     "check_apply_stage",
     "get_apply_stage",
     "get_block_reason",
@@ -32,8 +33,10 @@ __all__ = [
     "revert_references",
 ]
 
-from collections.abc import Callable
+import dataclasses
+from collections.abc import Callable, Iterable
 from hashlib import sha256
+from itertools import islice
 from typing import TYPE_CHECKING
 
 import omni.client
@@ -63,11 +66,10 @@ if TYPE_CHECKING:
 
 ORIGINAL = "original"
 APPLIED = "applied"
-# Reapply removes only the source child that this job restored.
-_RESTORED_BY_ATTR = "remix_restored_by"
 # The owner and output URL distinguish jobs and detect external reference edits.
 _GENERATED_FOR_ATTR = "remix_generated_for"
 _IN_PLACE_MARKER_PREFIX = f"{_GENERATED_FOR_ATTR}:asset_"
+_SET_EXPLICIT_REFERENCES_COMMAND = "SetExplicitReferencesCommand"
 
 
 def _generated_marker(owner_prim_path: str, asset_url: str) -> str:
@@ -188,6 +190,40 @@ def check_apply_stage(target: ApplyStageTarget, stage: Usd.Stage, target_layer: 
 def _normalize_url(url: str) -> str:
     """Return one comparable spelling of an asset URL."""
     return omni.client.normalize_url(url).replace("\\", "/")
+
+
+def capture_reference_indices(
+    stage: Usd.Stage,
+    reference_targets: tuple[ReferenceTarget, ...],
+    indices_by_owner: dict[str, dict[tuple[Sdf.Reference, str], int]],
+) -> tuple[ReferenceTarget, ...]:
+    """Record each source's position in the full composed list, before filtering by selection or layer.
+
+    Args:
+        stage: Stage that supplies the source references.
+        reference_targets: Selected reference targets for one job.
+        indices_by_owner: Reference positions shared across jobs in this submission.
+    """
+    captured = []
+    for target in reference_targets:
+        source = target.source_reference
+        if source is None:
+            captured.append(target)
+            continue
+        owner_path = target.owner_prim_path
+        if owner_path not in indices_by_owner:
+            composed = omni.usd.get_composed_references_from_prim(stage.GetPrimAtPath(owner_path))
+            indices_by_owner[owner_path] = {
+                (reference, layer.identifier): index for index, (reference, layer) in enumerate(composed)
+            }
+        # Asset Modifiers discovery can retain backslashes. Kit normalizes them in the composed list above.
+        if "\\" in source.assetPath:
+            source = Sdf.Reference(
+                source.assetPath.replace("\\", "/"), source.primPath, source.layerOffset, source.customData
+            )
+        index = indices_by_owner[owner_path].get((source, target.source_layer_identifier))
+        captured.append(dataclasses.replace(target, source_reference_index=index))
+    return tuple(captured)
 
 
 def _layer_index(stage: Usd.Stage) -> dict[str, Sdf.Layer]:
@@ -371,70 +407,20 @@ def _generated_children(
     return children
 
 
-def _restored_source_children(
-    stage: Usd.Stage,
-    layers: dict[str, Sdf.Layer],
-    reference_target: ReferenceTarget,
-    asset_url: str,
-) -> list[str]:
-    """Return the Remix reference children that this job's Revert authored to compose one removed source.
-
-    Args:
-        stage: Live stage.
-        layers: Project layer stack by identifier.
-        reference_target: Owner and captured source reference.
-        asset_url: Optimized asset URL of this job, written by Revert as the restore marker.
-
-    Returns:
-        Child paths in stage order. Empty when the target has no source, the owner is itself a Remix reference
-        (Revert puts the source back on the owner), or no Revert of this job restored it. A source child the
-        user authored, or another job restored, never matches.
-    """
-    if reference_target.source_reference is None:
-        return []
-    owner, anchor = _generated_anchor(stage, reference_target.owner_prim_path)
-    if anchor != owner:
-        return []
-    expected = _normalize_url(asset_url)
-    return [
-        str(child.GetPath())
-        for child in owner.GetChildren()
-        if child.GetAttribute(constants.IS_REMIX_REF_ATTR).Get()
-        and child.GetAttribute(_RESTORED_BY_ATTR).Get() == expected
-        and _find_source_reference(child, layers, reference_target) is not None
-        and len(omni.usd.get_composed_references_from_prim(child)) == 1
-    ]
-
-
 def _source_composed(
     stage: Usd.Stage,
     layers: dict[str, Sdf.Layer],
     reference_target: ReferenceTarget,
     source_index: dict[str, dict[tuple[str, str], list[tuple[Sdf.Reference, Sdf.Layer]]]],
-    restored_source_index: dict[str, dict[tuple[str, str], list[tuple[Sdf.Reference, Sdf.Layer]]]],
 ) -> bool:
-    """Return whether one owner still composes its source: on itself, or on a Remix reference child a Revert restored."""
+    """Return whether one owner still composes its source."""
     owner = stage.GetPrimAtPath(reference_target.owner_prim_path)
-    if _find_source_reference(owner, layers, reference_target, source_index) is not None:
-        return True
-    owner_path = reference_target.owner_prim_path
-    if owner_path not in restored_source_index:
-        references = {}
-        for child in owner.GetChildren():
-            if not child.GetAttribute(constants.IS_REMIX_REF_ATTR).Get():
-                continue
-            for reference, layer in omni.usd.get_composed_references_from_prim(child):
-                key = (
-                    _normalize_url(Sdf.ComputeAssetPathRelativeToLayer(layer, reference.assetPath)),
-                    str(reference.primPath),
-                )
-                references.setdefault(key, []).append((reference, layer))
-        restored_source_index[owner_path] = references
-    return _find_source_reference(owner, layers, reference_target, restored_source_index) is not None
+    return _find_source_reference(owner, layers, reference_target, source_index) is not None
 
 
 def reference_state(
     stage: Usd.Stage,
+    target_layer: Sdf.Layer,
     reference_targets: tuple[ReferenceTarget, ...],
     asset_url: str,
     *,
@@ -447,6 +433,7 @@ def reference_state(
 
     Args:
         stage: Live stage.
+        target_layer: Layer that Apply authors on.
         reference_targets: Captured reference owners.
         asset_url: Optimized asset URL that Apply references.
         replace: Whether Apply replaces sources instead of appending references.
@@ -456,16 +443,15 @@ def reference_state(
         the target changes no reference.
 
     Raises:
-        ApplyExecutionError: An owner is missing, owners disagree, an owner has more children than Apply
-            created, a generated child was changed, an applied Replace owner still composes its source, or an
-            original Replace owner no longer composes its source.
+        ApplyExecutionError: An owner is missing, owners disagree, or an owner has more generated children than
+            Apply created. A generated child changed, a source is present in the applied state or absent in the
+            original state, or an applied Replace owner no longer has an explicit reference list.
     """
     if not reference_targets:
         return None, {}
     layers = _layer_index(stage)
     states: set[str] = set()
     source_index: dict[str, dict[tuple[str, str], list[tuple[Sdf.Reference, Sdf.Layer]]]] = {}
-    restored_source_index: dict[str, dict[tuple[str, str], list[tuple[Sdf.Reference, Sdf.Layer]]]] = {}
     expected_counts: dict[str, int] = {}
     replace_sources: list[ReferenceTarget] = []
     in_place_markers: dict[str, bool] = {}
@@ -497,16 +483,14 @@ def reference_state(
         if all(not found for found in children.values()):
             # A removed generated child without its source is an external edit.
             if not all(
-                _source_composed(stage, layers, reference_target, source_index, restored_source_index)
-                for reference_target in replace_sources
+                _source_composed(stage, layers, reference_target, source_index) for reference_target in replace_sources
             ):
                 raise_external_edit()
             states.add(ORIGINAL)
             children = {}
         elif all(len(children[owner]) == count for owner, count in expected_counts.items()):
             if any(
-                _source_composed(stage, layers, reference_target, source_index, restored_source_index)
-                for reference_target in replace_sources
+                _source_composed(stage, layers, reference_target, source_index) for reference_target in replace_sources
             ):
                 raise_external_edit()
             states.add(APPLIED)
@@ -514,7 +498,16 @@ def reference_state(
             raise_external_edit()
     if len(states) != 1:
         raise_external_edit()
-    return states.pop(), children
+    state = states.pop()
+    if state == APPLIED and replace:
+        for owner_path in {
+            target.owner_prim_path for target in reference_targets if target.source_reference is not None
+        }:
+            spec = target_layer.GetPrimAtPath(owner_path)
+            # Apply sets an explicit list, even when empty. Setting it again would discard non-explicit edits.
+            if spec is None or not spec.referenceList.isExplicit:
+                raise_external_edit()
+    return state, children
 
 
 def _run_undoable(action: Callable[[], None]) -> None:
@@ -573,7 +566,7 @@ def _replace_reference_in_place(
     references = list(stage.GetEditTarget().GetLayer().GetPrimAtPath(owner.GetPath()).referenceList.explicitItems)
     references.insert(index, replacement)
     omni.kit.commands.execute(
-        "SetExplicitReferencesCommand",
+        _SET_EXPLICIT_REFERENCES_COMMAND,
         stage=stage,
         prim_path=str(owner.GetPath()),
         reference=replacement,
@@ -722,7 +715,6 @@ def apply_references(
     reference_targets: tuple[ReferenceTarget, ...],
     asset_url: str,
     *,
-    context_name: str,
     replace: bool,
 ) -> None:
     """Add or replace model references on the current edit target."""
@@ -735,10 +727,6 @@ def apply_references(
             # Reference commands reserve only the reference field, not newly created owner specs.
             if target_layer.GetPrimAtPath(owner_path) is None:
                 omni.kit.commands.execute("CreateReferenceOwnerSpecCommand", layer=target_layer, prim_path=owner_path)
-            # A previous Revert restored the source as a child. Replace must remove that child before reapply.
-            restored = _restored_source_children(stage, layers, reference_target, asset_url)
-            if restored:
-                omni.kit.commands.execute("DeletePrims", paths=restored, context_name=context_name)
             source, source_layer = _find_source_reference(owner, layers, reference_target) or (
                 reference_target.source_reference,
                 _find_layer(layers, reference_target.source_layer_identifier),
@@ -784,6 +772,32 @@ def apply_references(
         )
 
 
+def _restored_owner_references(
+    reference_targets: list[ReferenceTarget],
+    remaining: Iterable[Sdf.Reference],
+    layers: dict[str, Sdf.Layer],
+    target_layer: Sdf.Layer,
+) -> list[Sdf.Reference]:
+    """Merge removed sources into the explicit list without changing the order of its other items."""
+    references = []
+    remaining_items = iter(remaining)
+    for target in sorted(
+        reference_targets,
+        key=lambda target: -1 if target.source_reference_index is None else target.source_reference_index,
+    ):
+        if target.source_reference_index is not None:
+            references.extend(islice(remaining_items, max(0, target.source_reference_index - len(references))))
+        source = target.source_reference
+        source_layer = _find_layer(layers, target.source_layer_identifier)
+        references.append(
+            _relative_reference(
+                target_layer, Sdf.ComputeAssetPathRelativeToLayer(source_layer, source.assetPath), source
+            )
+        )
+    references.extend(remaining_items)
+    return references
+
+
 def revert_references(
     stage: Usd.Stage,
     setup: Setup,
@@ -795,47 +809,42 @@ def revert_references(
     context_name: str,
     replace: bool,
 ) -> None:
-    """Remove generated references and restore sources on the current edit target."""
-    layers = _layer_index(stage)
-    restore_marker = _normalize_url(asset_url)
+    """Remove generated references and restore sources on the current edit target.
+
+    Call ``reference_state`` first to check that the target is still applied.
+
+    For Replace on an ordinary owner, Revert deletes the generated child and restores sources at their saved
+    positions in the explicit list. Older jobs without positions restore their sources at the front of the list.
+    On a Remix reference owner, the source replaces the generated reference in its slot on the same prim.
+    """
+    layers = _layer_index(stage) if replace else {}
     source_targets: dict[str, list[ReferenceTarget]] = {}
-    for reference_target in reference_targets:
-        if reference_target.source_reference is not None:
-            source_targets.setdefault(reference_target.owner_prim_path, []).append(reference_target)
-    for reference_target in reference_targets:
-        if _replaces_in_place(stage, reference_target, replace=replace):
-            _revert_in_place(stage, setup, layers, reference_target, asset_url, target_layer)
+    if replace:
+        for reference_target in reference_targets:
+            if _replaces_in_place(stage, reference_target, replace=True):
+                _revert_in_place(stage, setup, layers, reference_target, asset_url, target_layer)
+            elif reference_target.source_reference is not None:
+                source_targets.setdefault(reference_target.owner_prim_path, []).append(reference_target)
     for owner_path, generated in children.items():
+        sources = source_targets.get(owner_path)
+        references = (
+            _restored_owner_references(
+                sources, target_layer.GetPrimAtPath(owner_path).referenceList.explicitItems, layers, target_layer
+            )
+            if sources
+            else None
+        )
         # Setup.remove_reference would also remove the owner override and the original reference that Append kept.
         omni.kit.commands.execute(
             "DeletePrims",
             paths=[str(child.GetPath()) for child in generated],
             context_name=context_name,
         )
-        if not replace:
-            continue
-        for reference_target in source_targets.get(owner_path, ()):
-            source, source_layer = _find_source_reference(
-                stage.GetPrimAtPath(owner_path), layers, reference_target
-            ) or (
-                reference_target.source_reference,
-                _find_layer(layers, reference_target.source_layer_identifier),
+        if references is not None:
+            omni.kit.commands.execute(
+                _SET_EXPLICIT_REFERENCES_COMMAND,
+                stage=stage,
+                prim_path=owner_path,
+                reference=references[0],
+                to_set=references,
             )
-            added, child_path = setup.add_new_reference(
-                stage,
-                Sdf.Path(owner_path),
-                Sdf.ComputeAssetPathRelativeToLayer(source_layer, source.assetPath),
-                str(source.primPath) if source.primPath else Setup.get_ref_default_prim_tag(),
-                target_layer,
-            )
-            # add_new_reference omits layerOffset and customData. Revert must restore both on the same child.
-            restored = Sdf.Reference(added.assetPath, source.primPath, source.layerOffset, source.customData)
-            if restored != added:
-                omni.kit.commands.execute(
-                    "ReplaceReference",
-                    stage=stage,
-                    prim_path=child_path,
-                    old_reference=added,
-                    new_reference=restored,
-                )
-            _mark_child(stage.GetPrimAtPath(child_path), _RESTORED_BY_ATTR, restore_marker)

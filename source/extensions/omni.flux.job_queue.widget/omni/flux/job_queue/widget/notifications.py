@@ -28,6 +28,8 @@ from omni.flux.job_queue.core.models import QueueJobSnapshot
 from omni.kit.notification_manager import NotificationButtonInfo, NotificationStatus, post_notification
 from omni.kit.widget.prompt import PromptButtonInfo, PromptManager
 
+from .reason import format_reason
+
 
 def post_submission_notification(
     submitted_count: int,
@@ -141,15 +143,35 @@ class JobResultNotifier:
         self._report_snapshot(snapshot)
 
     def _report_snapshot(self, snapshot: QueueJobSnapshot) -> None:
-        """Release a registered terminal job and deliver its result."""
+        """Release a registered terminal job and deliver its result.
+
+        A job that did not finish as done has no result summary, so its message gives the stored state reason.
+        """
         job_id = snapshot.job_id
         if self._destroyed or job_id not in self._jobs or snapshot.state not in TERMINAL_JOB_STATES:
             return
         graph_name, summarize, on_result = self._jobs.pop(job_id)
         summary = summarize(job_id) if summarize is not None and snapshot.state is JobState.DONE else None
         message = summary or f"{graph_name}: {snapshot.state}"
+        if not summary and snapshot.state_reason:
+            message += f". {format_reason(snapshot.state_reason, self._is_queue_job)}"
         post_notification(
             message, status=NotificationStatus.WARNING if snapshot.state is JobState.FAILED else NotificationStatus.INFO
         )
         if on_result is not None:
             on_result(message)
+
+    def _is_queue_job(self, job_id: UUID) -> bool:
+        """Check whether an identifier belongs to a job in the queue.
+
+        Args:
+            job_id: Possible job identifier from the reason text.
+
+        Returns:
+            True if the queue contains the job.
+        """
+        try:
+            self._queue.get_job_snapshot(job_id)
+        except KeyError:
+            return False
+        return True

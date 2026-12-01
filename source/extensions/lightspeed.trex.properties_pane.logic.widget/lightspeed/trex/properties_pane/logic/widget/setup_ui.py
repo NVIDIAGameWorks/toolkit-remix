@@ -32,7 +32,7 @@ import omni.usd
 
 from lightspeed.trex.utils.widget.dialogs import confirm_delete_prims
 
-from lightspeed.common.constants import OMNI_GRAPH_NODE_TYPE, REGEX_MESH_TO_INSTANCE_SUB, GlobalEventNames
+from lightspeed.common.constants import OMNI_GRAPH_NODE_TYPE, GlobalEventNames
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.trex.logic.core.attributes import get_ogn_default_value
 from lightspeed.trex.logic.core.graphs import LogicGraphCore
@@ -217,31 +217,16 @@ class LogicPropertyWidget(PropertyGroupExpansionMixin):
             raise AttributeError("Need to run __create_ui first.")
         return self._property_delegate.field_builders
 
-    def _compute_path_patterns_for_node(self, node_path: str) -> tuple[list[str], str] | None:
-        """
-        Compute path patterns for target picker based on mesh_HASH or light_HASH ancestor.
-
-        Extracts the hash prim path using regex, then includes it and all its children.
-
-        Returns:
-            Tuple of (path_patterns, hash_path) or None if no match.
-        """
-        match = re.match(REGEX_MESH_TO_INSTANCE_SUB, node_path)
-        if match:
-            hash_path = match.group(1)
-            return [hash_path, f"{hash_path}/**"], hash_path
-        return None
-
     def _build_relationship_ui_metadata(
         self,
-        node_path: str,
+        node_prim: Usd.Prim,
         attr_name: str,
     ) -> dict:
         """
         Build ui_metadata for a relationship item's picker widget.
 
         Args:
-            node_path: Path to the OmniGraph node
+            node_prim: OmniGraph node prim.
             attr_name: Name of the relationship attribute
 
         Returns:
@@ -251,22 +236,21 @@ class LogicPropertyWidget(PropertyGroupExpansionMixin):
             "initial_items": 20,
         }
 
-        # Compute path patterns from node location
-        path_info = self._compute_path_patterns_for_node(node_path)
-        if path_info:
-            path_patterns, mesh_hash_path = path_info
-            ui_metadata["path_patterns"] = path_patterns
-            mesh_hash_name = mesh_hash_path.rsplit("/", 1)[-1]
+        anchor = LogicGraphCore.get_graph_root_prim(node_prim.GetParent())
+        if anchor:
+            anchor_path = str(anchor.GetPath())
+            ui_metadata["path_patterns"] = [anchor_path, f"{anchor_path}/**"]
+            anchor_name = anchor.GetName()
 
             def build_header():
                 ui.Label("Selected Prim: ", name="StagePrimPickerHeaderText", width=_LABEL_WIDTH_MD)
-                ui.Label(mesh_hash_name, name="StagePrimPickerHeaderTextBold", width=0)
+                ui.Label(anchor_name, name="StagePrimPickerHeaderTextBold", width=0)
 
             ui_metadata["header_text"] = build_header
-            ui_metadata["header_tooltip"] = "Only children of the selected prims can be selected"
+            ui_metadata["header_tooltip"] = "Select the graph anchor or one of its descendants."
 
         # Get filter types from OmniGraph metadata
-        node = og.get_node_by_path(node_path)
+        node = og.get_node_by_path(str(node_prim.GetPath()))
         if node:
             target_attr = node.get_attribute(attr_name)
             if target_attr:
@@ -589,8 +573,7 @@ class LogicPropertyWidget(PropertyGroupExpansionMixin):
                 is_relationship = is_property_relationship(stage, attribute_paths[0])
                 if is_relationship:
                     # Build prim picker configuration (filters, path patterns, pagination, etc.)
-                    node_path = str(prim.GetPath())
-                    ui_metadata = self._build_relationship_ui_metadata(node_path, attr_name)
+                    ui_metadata = self._build_relationship_ui_metadata(prim, attr_name)
 
                     attr_item = USDRelationshipItem(
                         self._context_name,

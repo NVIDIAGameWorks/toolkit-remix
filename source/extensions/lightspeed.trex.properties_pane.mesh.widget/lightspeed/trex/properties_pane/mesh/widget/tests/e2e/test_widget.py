@@ -37,7 +37,7 @@ from omni.flux.validator.factory import BASE_HASH_KEY
 from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import arrange_windows, open_stage
-from pxr import Gf
+from pxr import Gf, UsdGeom, UsdLux
 
 _DEFAULT_INDICATOR_ACTIVE_TOOLTIP = (
     "The displayed value is not the default USD value.\n\nClick to reset the attribute to the default USD value"
@@ -373,6 +373,28 @@ class TestSelectionTreeWidget(AsyncTestCase):
         )
 
         await self.__destroy(_window, _selection_wid, _mesh_property_wid)
+
+    async def test_select_child_of_nested_light_instance_shows_child_transform(self):
+        """Show the transform for a light below a nested light instance."""
+        # Add a child light with a position below the nested light instance.
+        context = omni.usd.get_context("")
+        await context.new_stage_async()
+        stage = context.get_stage()
+        instance_path = "/RootNode/lights/light_AAAAAAAAAAAAAAAA/light_BBBBBBBBBBBBBBBB"
+        UsdLux.SphereLight.Define(stage, instance_path)
+        light_path = f"{instance_path}/DiskLight"
+        light = UsdLux.DiskLight.Define(stage, light_path)
+        UsdGeom.Xformable(light.GetPrim()).AddTranslateOp().Set(Gf.Vec3d(1.0, 2.0, 3.0))
+
+        # Select the child on the stage. The properties pane must show its position.
+        window, selection_widget, mesh_property_widget = await self.__setup_widget()
+        try:
+            context.get_selection().set_selected_prim_paths([light_path], False)
+            translate_identifier = ",".join([f"{light_path}.xformOp:translate"] * 3)
+            await self.__wait_for_visible_widget_by_identifier(window.title, translate_identifier)
+        finally:
+            await self.__destroy(window, selection_widget, mesh_property_widget)
+            await context.close_stage_async()
 
     async def test_object_properties_default_reset_tooltip_includes_default_value(self):
         """Object Properties should show the reset target in the real reset indicator tooltip."""

@@ -133,6 +133,13 @@ def _decode_texture_optimization_result(payload: Any) -> TextureOptimizationResu
     return decode_positional_payload(TextureOptimizationResult, payload, 3)
 
 
+def _decode_reference_target(payload: Any) -> ReferenceTarget:
+    """Decode a reference target with no index if the job predates source position capture."""
+    if type(payload) is tuple and len(payload) == 3:
+        payload = (*payload, None)
+    return decode_positional_payload(ReferenceTarget, payload, 4)
+
+
 def _decode_sdf_reference(payload: object) -> Sdf.Reference:
     """Decode one explicit persisted Sdf.Reference payload.
 
@@ -200,12 +207,7 @@ REFERENCE_APPLY_CODECS = (
         ),
         _decode_sdf_reference,
     ),
-    PersistenceCodec(
-        "remix_mesh.ReferenceTarget",
-        ReferenceTarget,
-        lambda value: (value.owner_prim_path, value.source_reference, value.source_layer_identifier),
-        lambda payload: decode_positional_payload(ReferenceTarget, payload, 3),
-    ),
+    _dataclass_codec("remix_mesh.ReferenceTarget", ReferenceTarget, decoder=_decode_reference_target),
     _dataclass_codec("remix_mesh.AssetReplaceApplyTarget", AssetReplaceApplyTarget),
     PersistenceCodec(AssetReplaceApplyHandler.name, AssetReplaceApplyHandler),
 )

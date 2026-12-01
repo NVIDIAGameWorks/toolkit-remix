@@ -27,6 +27,7 @@ __all__ = [
     "build_prepare_optimization_steps",
     "build_remix_mesh_pipeline",
     "build_remix_texture_pipeline",
+    "get_usage_snapshot",
     "run_remix_asset_pipeline",
 ]
 
@@ -44,3 +45,4 @@ from .pipeline import (
     build_remix_texture_pipeline,
     run_remix_asset_pipeline,
 )
+from .usage import get_usage_snapshot

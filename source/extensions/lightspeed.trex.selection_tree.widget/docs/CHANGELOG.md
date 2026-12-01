@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.10.6]
+### Fixed
+- Fixed the selection of a nested replacement prim to select the correct capture instance, and the selection of a nested light instance to keep its path.
+
 ## [1.10.5]
 ### Fixed
 

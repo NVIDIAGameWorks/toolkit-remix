@@ -34,22 +34,25 @@ from carb.input import KeyboardEventType, KeyboardInput
 from lightspeed.common import constants as _constants
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core import LayerType as _LayerType
+from lightspeed.trex.asset_replacements.core.shared import Setup
 from lightspeed.trex.selection_tree.widget import SetupUI as _SetupUI
 from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemAsset as _ItemAsset
 from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemPrim as _ItemPrim
 from omni.flux.utils.common import path_utils as _path_utils
+from omni.flux.utils.tests.context_managers import open_test_project
 from omni.flux.utils.tests.menu import wait_for_menu_items
-from omni.flux.utils.tests.projects import copy_test_project_to_temp
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.flux.validator.factory import BASE_HASH_KEY
 from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import arrange_windows, open_stage
-from pxr import Gf, Sdf, Usd, UsdGeom
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux
 
 
 class TestSelectionTreeWidget(AsyncTestCase):
     _WINDOW_TITLE_PREFIX = "TestSelectionTreeUI"
+    _PROJECT_PATH = "usd/project_example/combined.usda"
+    _SELECTION_TIMEOUT_SECONDS = 10
     _PROMPT_WINDOW_TITLES = {
         _constants.ASSET_NEED_INGEST_WINDOW_TITLE,
         _constants.ASSET_OUTSIDE_OF_PROJ_DIR_TITLE,
@@ -66,7 +69,7 @@ class TestSelectionTreeWidget(AsyncTestCase):
         self._selection_subscription = None
         await self.__cleanup_windows()
         await arrange_windows()
-        await open_stage(_get_test_data("usd/project_example/combined.usda"))
+        await open_stage(_get_test_data(self._PROJECT_PATH))
         # be sure that the replacement layer is the target layer
         layer_manager = _LayerManagerCore()
         layer_manager.set_edit_target_layer_of_type(_LayerType.replacement)
@@ -82,14 +85,23 @@ class TestSelectionTreeWidget(AsyncTestCase):
             self._window = None
         await self.__cleanup_windows()
 
-    async def __open_temp_project(self):
-        temp_project_dir, stage_url = await copy_test_project_to_temp(
-            "usd/project_example/combined.usda", "lightspeed.trex.app.resources"
-        )
-        self.addCleanup(temp_project_dir.cleanup)
-        await open_stage(stage_url.path)
-        layer_manager = _LayerManagerCore()
-        layer_manager.set_edit_target_layer_of_type(_LayerType.replacement)
+    async def __wait_for_tree_row(
+        self, window_title: str, path: str, identifier: str = "item_prim"
+    ) -> ui_test.WidgetRef:
+        selector = f"{window_title}//Frame/**/Label[*].identifier=='{identifier}'"
+
+        async with asyncio.timeout(self._SELECTION_TIMEOUT_SECONDS):
+            while True:
+                for row in ui_test.find_all(selector):
+                    label = row.widget
+                    if (
+                        label.tooltip == path
+                        and label.visible
+                        and label.computed_width > 0
+                        and label.computed_height > 0
+                    ):
+                        return row
+                await omni.kit.app.get_app().next_update_async()
 
     async def __setup_widget(self, height=800):
         window = ui.Window(self._window_title, height=height, width=400)
@@ -154,30 +166,121 @@ class TestSelectionTreeWidget(AsyncTestCase):
 
     async def test_nested_mesh_name_keeps_its_owner_item(self):
         """Keep the owning mesh selected for hash-shaped child names in prototypes and instances."""
-        # Add both hash-shaped child names to the source mesh so neither becomes a separate asset owner.
-        await self.__open_temp_project()
-        context = omni.usd.get_context("")
-        owner_path = "/RootNode/meshes/mesh_BAC90CAA733B0859"
-        mesh_names = ("mesh_0123456789ABCDEF", "mesh_0123456789ABCDEF_1_2")
-        source_stage = Usd.Stage.Open(context.get_stage().GetRootLayer().ComputeAbsolutePath("./sources/cube.usda"))
-        for name in mesh_names:
-            UsdGeom.Mesh.Define(source_stage, source_stage.GetDefaultPrim().GetPath().AppendChild(name))
-        source_stage.GetRootLayer().Save()
-        # Open the tree and retain its selection callback to observe each completed update.
-        _, widget = await self.__setup_widget()
-        selection_changed = asyncio.Event()
-        self._selection_subscription = widget.subscribe_tree_selection_changed(lambda _items: selection_changed.set())
-        for name in mesh_names:
-            for prefix in (owner_path, "/RootNode/instances/inst_BAC90CAA733B0859_0"):
-                selected_path = f"{prefix}/ref_c89e0497f4ff4dc4a7b70b79c85692da/{name}"
-                with self.subTest(selected_path=selected_path):
-                    # Select each child through its prototype and instance and expect the same owning mesh.
+        async with open_test_project(self._PROJECT_PATH):
+            # Add hash-shaped children to the source mesh. Neither child is a separate asset owner.
+            context = omni.usd.get_context("")
+            owner_path = "/RootNode/meshes/mesh_BAC90CAA733B0859"
+            instance_path = "/RootNode/instances/inst_BAC90CAA733B0859_0"
+            mesh_names = ("mesh_0123456789ABCDEF", "mesh_0123456789ABCDEF_1_2")
+            source_stage = Usd.Stage.Open(context.get_stage().GetRootLayer().ComputeAbsolutePath("./sources/cube.usda"))
+            for name in mesh_names:
+                UsdGeom.Mesh.Define(source_stage, source_stage.GetDefaultPrim().GetPath().AppendChild(name))
+            source_stage.GetRootLayer().Save()
+            del source_stage
+
+            # Open the tree and wait for its non-empty selection updates.
+            window, widget = await self.__setup_widget()
+            selection_changed = asyncio.Event()
+            self._selection_subscription = widget.subscribe_tree_selection_changed(
+                lambda items: selection_changed.set() if items else None
+            )
+            try:
+                for name in mesh_names:
+                    for prefix in (owner_path, instance_path):
+                        selected_path = f"{prefix}/ref_c89e0497f4ff4dc4a7b70b79c85692da/{name}"
+                        with self.subTest(selected_path=selected_path):
+                            # Select each child and check that the tree keeps the capture asset and its instance.
+                            selection_changed.clear()
+                            context.get_selection().set_selected_prim_paths([selected_path], False)
+                            await asyncio.wait_for(selection_changed.wait(), timeout=self._SELECTION_TIMEOUT_SECONDS)
+                            self.assertEqual(
+                                [item.path for item in widget._tree_model.get_item_children_type(_ItemAsset)],
+                                [owner_path],
+                            )
+                            self.assertEqual([item.path for item in widget.get_instance_selection()], [instance_path])
+            finally:
+                self._selection_subscription = None
+                await self.__destroy(window, widget)
+
+    async def test_select_mesh_under_same_name_asset_root_selects_full_instance_path(self):
+        """Select the instance mesh with its full path when the asset holds a prim with the capture mesh name."""
+        async with open_test_project(self._PROJECT_PATH):
+            # Author a replacement with a child that has the capture mesh name and contains a Cube.
+            context = omni.usd.get_context("")
+            stage = context.get_stage()
+            mesh_hash = "0AB745B8BEE1F16B"
+            owner_path = f"/RootNode/meshes/mesh_{mesh_hash}"
+            asset_path = stage.GetRootLayer().ComputeAbsolutePath("./nested_mesh_name.usda")
+            asset_stage = Usd.Stage.CreateNew(asset_path)
+            asset_stage.SetDefaultPrim(UsdGeom.Xform.Define(asset_stage, "/XForms").GetPrim())
+            UsdGeom.Xform.Define(asset_stage, f"/XForms/mesh_{mesh_hash}")
+            UsdGeom.Mesh.Define(asset_stage, f"/XForms/mesh_{mesh_hash}/Cube")
+            asset_stage.GetRootLayer().Save()
+            del asset_stage
+
+            # Add the reference to the project's replacements layer, as the selection tree does.
+            replacement_layer = Sdf.Layer.FindRelativeToLayer(stage.GetRootLayer(), "./replacements.usda")
+            self.assertIsNotNone(replacement_layer)
+            stage.SetEditTarget(Usd.EditTarget(replacement_layer))
+            _, reference_path = Setup("").add_new_reference(
+                stage, Sdf.Path(owner_path), asset_path, Setup.get_ref_default_prim_tag(), replacement_layer
+            )
+            self.assertIsNotNone(replacement_layer.GetPrimAtPath(reference_path))
+            nested_path = f"{reference_path}/mesh_{mesh_hash}"
+            prototype_mesh_path = f"{nested_path}/Cube"
+            suffix = prototype_mesh_path.removeprefix(owner_path)
+            instance_mesh_path = f"/RootNode/instances/inst_{mesh_hash}_0{suffix}"
+
+            # Use stage selection to expand the reference. Ignore empty updates while the tree rebuilds.
+            window, widget = await self.__setup_widget()
+            selection_changed = asyncio.Event()
+            self._selection_subscription = widget.subscribe_tree_selection_changed(
+                lambda items: selection_changed.set() if items else None
+            )
+            try:
+                context.get_selection().set_selected_prim_paths([prototype_mesh_path], False)
+                await asyncio.wait_for(selection_changed.wait(), timeout=self._SELECTION_TIMEOUT_SECONDS)
+
+                # Select the parent first so the next click changes selection. Find each row after the last change.
+                for path in (nested_path, prototype_mesh_path):
+                    row = await self.__wait_for_tree_row(window.title, path)
                     selection_changed.clear()
-                    context.get_selection().set_selected_prim_paths([selected_path], False)
-                    await asyncio.wait_for(selection_changed.wait(), timeout=10)
-                    self.assertEqual(
-                        [item.path for item in widget._tree_model.get_item_children_type(_ItemAsset)], [owner_path]
-                    )
+                    await row.click()
+                    await ui_test.human_delay()
+                    await asyncio.wait_for(selection_changed.wait(), timeout=self._SELECTION_TIMEOUT_SECONDS)
+
+                # The Cube selection must keep the full path below the capture instance.
+                self.assertEqual(context.get_selection().get_selected_prim_paths(), [instance_mesh_path])
+                self.assertTrue(stage.GetPrimAtPath(instance_mesh_path).IsValid())
+            finally:
+                self._selection_subscription = None
+                await self.__destroy(window, widget)
+                omni.kit.undo.clear_history()
+
+    async def test_click_nested_light_instance_selects_its_exact_path(self):
+        """Select a nested light instance without appending its name again."""
+        # Add a nested light with a stage light child so the tree has two different rows to select.
+        context = omni.usd.get_context("")
+        await context.new_stage_async()
+        stage = context.get_stage()
+        instance_path = "/RootNode/lights/light_AAAAAAAAAAAAAAAA/light_BBBBBBBBBBBBBBBB"
+        UsdLux.SphereLight.Define(stage, instance_path)
+        child_path = f"{instance_path}/DiskLight"
+        UsdLux.DiskLight.Define(stage, child_path)
+
+        # Select the child on the stage to expand its light instance in the tree.
+        window, widget = await self.__setup_widget()
+        try:
+            context.get_selection().set_selected_prim_paths([child_path], False)
+            row = await self.__wait_for_tree_row(window.title, instance_path, identifier="item_instance")
+
+            # Click only the light instance. The stage must select the light without duplicating its name.
+            await row.click()
+            await ui_test.human_delay()
+            self.assertEqual(context.get_selection().get_selected_prim_paths(), [instance_path])
+        finally:
+            await self.__destroy(window, widget)
+            await context.close_stage_async()
 
     async def test_select_one_prim_light(self):
         # setup
@@ -1898,12 +2001,22 @@ class TestSelectionTreeWidget(AsyncTestCase):
         await self.__destroy(_window, _wid)
 
     async def test_append_outside_project_dir_copy_and_re_ref(self):
-        # Temp project copy required because copy/re-ref writes the external mesh into the opened project folder.
-        await self.__open_temp_project()
+        # Copy the project because the file picker writes the imported asset into the project directory.
+        async with open_test_project(self._PROJECT_PATH):
+            context = omni.usd.get_context("")
+            stage = context.get_stage()
+            replacement_layer = Sdf.Layer.FindRelativeToLayer(stage.GetRootLayer(), "./replacements.usda")
+            self.assertIsNotNone(replacement_layer)
+            stage.SetEditTarget(Usd.EditTarget(replacement_layer))
+            window, widget = await self.__setup_widget()
+            try:
+                await self.__copy_and_reference_external_asset(window)
+            finally:
+                await self.__destroy(window, widget)
+                omni.kit.undo.clear_history()
 
-        # setup
-        _window, _wid = await self.__setup_widget()  # Keep in memory during test
-        usd_context = omni.usd.get_context()
+    async def __copy_and_reference_external_asset(self, _window):
+        usd_context = omni.usd.get_context("")
 
         usd_context.get_selection().set_selected_prim_paths(["/RootNode/meshes/mesh_0AB745B8BEE1F16B/mesh"], False)
         await ui_test.human_delay(human_delay_speed=3)
@@ -1996,8 +2109,6 @@ class TestSelectionTreeWidget(AsyncTestCase):
             self.assertEqual(len(item_prims), 2)
             self.assertEqual(len(item_add_buttons), 2)
             self.assertEqual(len(item_groups), 1)
-
-        await self.__destroy(_window, _wid)
 
     async def test_append_outside_project_dir_no_metadata_cancel_ref(self):
         # Setup

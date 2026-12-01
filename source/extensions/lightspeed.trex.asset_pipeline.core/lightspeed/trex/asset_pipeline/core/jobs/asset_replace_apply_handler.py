@@ -75,6 +75,7 @@ class AssetReplaceApplyHandler(ApplyHandler[MeshOptimizationResult, AssetReplace
         stage, target_layer = get_apply_stage(target)
 
         def mutate() -> None:
+            """Replace the source references on the submitted layer."""
             setup = Setup(target.context_name)
             with Usd.EditContext(stage, target_layer):
                 apply_references(
@@ -83,14 +84,13 @@ class AssetReplaceApplyHandler(ApplyHandler[MeshOptimizationResult, AssetReplace
                     target_layer,
                     target.reference_targets,
                     value.asset_url,
-                    context_name=target.context_name,
                     replace=True,
                 )
 
         await apply_atomically(
             asset_metadata_paths(value),
             value.validation_passed and value.texture_result.validation_passed,
-            lambda: reference_state(stage, target.reference_targets, value.asset_url, replace=True)[0],
+            lambda: reference_state(stage, target_layer, target.reference_targets, value.asset_url, replace=True)[0],
             mutate,
             "RTX Remix could not apply this modified asset. The project was restored.",
             lambda: check_apply_stage(target, stage, target_layer),
@@ -107,12 +107,14 @@ class AssetReplaceApplyHandler(ApplyHandler[MeshOptimizationResult, AssetReplace
         children: dict[str, list[Usd.Prim]] = {}
 
         def classify() -> str | None:
-            state, found = reference_state(stage, target.reference_targets, value.asset_url, replace=True)
+            """Classify the reference lists and retain this job's generated children."""
+            state, found = reference_state(stage, target_layer, target.reference_targets, value.asset_url, replace=True)
             children.clear()
             children.update(found)
             return state
 
         def restore() -> None:
+            """Restore the source references on the submitted layer."""
             setup = Setup(target.context_name)
             with Usd.EditContext(stage, target_layer):
                 revert_references(

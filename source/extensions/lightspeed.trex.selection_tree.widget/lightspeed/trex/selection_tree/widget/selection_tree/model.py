@@ -737,7 +737,6 @@ class ListModel(ui.AbstractItemModel):
         if self.stage:
             paths = self._context.get_selection().get_selected_prim_paths()
             if paths:
-                instances_data = self.__get_instances_by_mesh(paths)
                 meshes = []
                 seen_meshes = set()
                 roots_by_path = {}
@@ -751,6 +750,7 @@ class ListModel(ui.AbstractItemModel):
                         continue
                     meshes.append(mesh_model)
                     seen_meshes.add(mesh_model)
+                instances_data = self.__get_instances_by_mesh(meshes) if meshes else {}
                 for mesh in meshes:
                     mesh_prim = self.stage.GetPrimAtPath(mesh)
                     sdf_mesh_path = mesh_prim.GetPath()

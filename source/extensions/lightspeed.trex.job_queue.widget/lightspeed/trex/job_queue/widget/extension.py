@@ -22,6 +22,7 @@ from contextlib import ExitStack
 import carb
 import omni.ext
 import omni.ui
+from lightspeed.trex.asset_pipeline.core import get_usage_snapshot
 from lightspeed.trex.contexts.setup import Contexts
 from omni.flux.job_queue.core import get_job_queue
 from omni.flux.job_queue.core.interface import QueueInterface
@@ -30,7 +31,6 @@ from omni.flux.job_queue.widget.model import QueueModel
 
 from .details_workspace import JobDetailsWindow
 from .display_adapter import DISPLAY_ADAPTERS
-from .usage_provider import get_usage_snapshot
 from .workspace import JobQueueWorkspace
 
 

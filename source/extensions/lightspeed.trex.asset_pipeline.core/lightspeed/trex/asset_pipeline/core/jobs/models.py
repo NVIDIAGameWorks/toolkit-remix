@@ -59,14 +59,19 @@ def _validate_nonblank_string(field_name: str, value: object) -> None:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceTarget:
-    """Identify one reference owner and the source reference that Replace removes."""
+    """Identify one reference owner and the source reference that Replace removes.
+
+    Attributes:
+        source_reference_index: Position in the owner's composed list before Apply. Older jobs have no index.
+    """
 
     owner_prim_path: str
     source_reference: Sdf.Reference | None
     source_layer_identifier: str | None
+    source_reference_index: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate the exact owner and source identities."""
+        """Validate the owner, source, and reference position."""
         _validate_nonblank_string("owner_prim_path", self.owner_prim_path)
         sdf_path = Sdf.Path(self.owner_prim_path)
         if not sdf_path.IsAbsolutePath() or not sdf_path.IsPrimPath():
@@ -77,6 +82,11 @@ class ReferenceTarget:
             _validate_nonblank_string("source_layer_identifier", self.source_layer_identifier)
         if (self.source_reference is None) is not (self.source_layer_identifier is None):
             raise ValueError("source reference and layer identifier must both be set or both be None")
+        if self.source_reference_index is not None:
+            if type(self.source_reference_index) is not int:
+                raise TypeError("source_reference_index must be an int or None")
+            if self.source_reference is None or self.source_reference_index < 0:
+                raise ValueError("source_reference_index requires a source reference and a non-negative index")
 
 
 def _validate_texture_fields(key: str, path: pathlib.Path, texture_type: TextureTypes) -> None:

@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.5.5]
+### Fixed
+- Fixed the relationship target picker of a nested graph to show only the asset that owns the graph and its descendants.
+
 ## [1.5.4]
 ### Changed
 - Passed the explicit USD stage resolver to the shared relative-path file picker.

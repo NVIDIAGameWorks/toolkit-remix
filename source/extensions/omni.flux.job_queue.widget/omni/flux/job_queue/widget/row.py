@@ -26,8 +26,8 @@ from omni import ui
 from omni.flux.job_queue.core.enums import ApplyDisposition, ApplyOperation, JobState
 from omni.flux.job_queue.core.errors import JobError
 from omni.flux.job_queue.core.interface import QueueInterface
-from omni.flux.job_queue.core.models import QueueJobSnapshot
 from omni.flux.job_queue.core.job import Job, JobProgress
+from omni.flux.job_queue.core.models import QueueJobSnapshot
 
 from .constants import ADAPTER_ERRORS, JOB_LOAD_ERRORS, ROW_COLUMNS
 from .display_adapter_base import JobDisplayAdapter
@@ -94,7 +94,7 @@ class Row:
         return [width for _key, _header, width in ROW_COLUMNS]
 
     @classmethod
-    def from_snapshot(cls, snapshot: QueueJobSnapshot, interface: QueueInterface) -> Row:
+    def from_snapshot(cls, snapshot: QueueJobSnapshot, interface: QueueInterface) -> Row | None:
         """Create a row from a core snapshot and exact-type adapter lookup.
 
         Args:
@@ -102,7 +102,7 @@ class Row:
             interface: Queue interface used to load the typed job.
 
         Returns:
-            Mutable row that can be updated without replacing its tree item.
+            Mutable row, or None if the job no longer exists.
         """
         job = None
         adapter = None
@@ -112,6 +112,9 @@ class Row:
         try:
             job = interface.get_job(snapshot.job_id)
         except JOB_LOAD_ERRORS as error:
+            # A payload decoder can also raise KeyError. Only the queue's missing-job error means deletion.
+            if isinstance(error, KeyError) and error.args == (f"Unknown job {snapshot.job_id}",):
+                return None
             carb.log_error(f"Failed to load queue job {snapshot.job_id}: {error}")
             is_corrupted = True
 

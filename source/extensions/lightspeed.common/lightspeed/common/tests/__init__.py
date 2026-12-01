@@ -15,4 +15,6 @@
 * limitations under the License.
 """
 
-__all__ = ()
+from lightspeed.common.tests.unit.test_constants import TestConstants
+
+__all__ = ["TestConstants"]

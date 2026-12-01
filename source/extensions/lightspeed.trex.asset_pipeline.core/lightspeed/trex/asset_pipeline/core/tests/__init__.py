@@ -56,6 +56,7 @@ from .unit.test_prepare_optimization import TestPrepareOptimizationJob
 from .unit.test_runner import TestRemixAssetPipelineRunner
 from .unit.test_standardize_input import TestStandardizeInput
 from .unit.test_standardize_linear_textures import TestStandardizeLinearTextures
+from .unit.test_usage import TestJobOutputUsageSnapshot
 
 __all__ = (
     "TestApplyHandler",
@@ -75,6 +76,7 @@ __all__ = (
     "TestExtractTextureChannelStep",
     "TestGltfMaterialE2E",
     "TestGraphFactories",
+    "TestJobOutputUsageSnapshot",
     "TestLegacyFixtureParityE2E",
     "TestMaterialCleanupE2E",
     "TestMeshOptimizationGraphE2E",

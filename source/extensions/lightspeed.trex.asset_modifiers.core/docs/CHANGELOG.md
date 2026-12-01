@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.0.3]
+
+### Fixed
+
+- Saved the original position of each source reference, so Revert puts the source back at that position.
+
 ## [1.0.2]
 
 ### Changed

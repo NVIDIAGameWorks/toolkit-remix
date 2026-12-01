@@ -800,27 +800,24 @@ class SetupUI:
         if self._tree_view is not None:
             self._tree_view.selection = items
         if not self._ignore_select_prototype:
-            # select prims when item prims are clicked
-            prim_paths = [str(item.prim.GetPath()) for item in items if isinstance(item, _ItemPrim)]
-            # if this is a light and there is no item prim selected, add the path of the light
-            if not prim_paths and selected_instance_lights:
-                prim_paths = [str(item.prim.GetPath()) for item in selected_instance_lights]
+            prim_paths_to_instance = []
+            direct_paths = []
+            for item in items:
+                if not isinstance(item, _ItemPrim):
+                    continue
+                if item.is_usd_light() and not item.from_live_light_group:
+                    direct_paths.append(item.path)
+                else:
+                    prim_paths_to_instance.append(item.path)
 
-            direct_light_paths = [
-                item.path
-                for item in items
-                if isinstance(item, _ItemPrim) and item.is_usd_light() and not item.from_live_light_group
-            ]
-            prim_paths_to_instance = [path for path in prim_paths if path not in direct_light_paths]
-
-            # we swap all the item prim path with the current selected item instances
-            to_select_paths = [
-                re.sub(constants.REGEX_MESH_TO_INSTANCE_SUB, str(instance_item.prim.GetPath()), path)
-                for path in prim_paths_to_instance
-                for instance_item in self._instance_selection
-                if isinstance(instance_item, _ItemInstance)
-            ]
-            to_select_paths.extend(direct_light_paths)
+            if prim_paths_to_instance:
+                to_select_paths = self._core.get_instance_from_mesh(
+                    prim_paths_to_instance,
+                    [item.path for item in self._instance_selection if isinstance(item, _ItemInstance)],
+                )
+                to_select_paths.extend(direct_paths)
+            else:
+                to_select_paths = direct_paths or [item.path for item in selected_instance_lights]
 
             # If we have a ref selected, add the path of the ref
             to_select_paths.extend([str(selected_ref.prim.GetPath()) for selected_ref in selected_ref_file_items])

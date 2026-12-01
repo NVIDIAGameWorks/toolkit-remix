@@ -35,11 +35,11 @@ from lightspeed.trex.asset_modifiers.core.settings import AssetModifierSettings
 from lightspeed.trex.asset_modifiers.core.tests.e2e.scale_mesh_job import ScaleMeshTestJob
 from lightspeed.trex.asset_modifiers.core.tests.e2e.scale_mesh_modifier import ScaleMeshTestModifier
 from lightspeed.trex.asset_modifiers.factory import get_instance
+from lightspeed.trex.asset_pipeline.core import get_usage_snapshot
 from lightspeed.trex.asset_pipeline.core.jobs import MeshOptimizationJob
 from lightspeed.trex.comfyui.core.enums import RemixType
 from lightspeed.trex.comfyui.core.job import ComfyUIAssetJob, ComfyUIJob
 from lightspeed.trex.comfyui.core.models import ComfyUIInputBinding, ComfyUIWorkflowRequest, Workflow
-from lightspeed.trex.job_queue.widget.usage_provider import get_usage_snapshot
 from omni import ui
 from omni.flux.job_queue.core import get_job_queue, handlers
 from omni.flux.job_queue.core.enums import EXECUTING_JOB_STATES, ApplyDisposition, JobState
@@ -63,15 +63,15 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
     async def test_delete_graphs_after_in_place_apply_removes_unused_output_and_keeps_stage_output(self):
         """Delete replaced outputs and graph records without removing the stage's current mesh."""
         # Apply a modifier to the selected mesh so the stage refers to its published output.
-        async with self.__workflow(selected=True):
+        async with self.__workflow(selected=True, show_queue=True):
             first, modifier, old = await self.__run()
             owner = get_context("").get_stage().GetPrimAtPath(_MESH.rsplit("/", 1)[0])
             target = next(str(prim.GetPath()) for prim in Usd.PrimRange(owner) if prim.IsA(UsdGeom.Mesh))
             # Replace that mesh again so the first output becomes unused and the second remains in use.
             second, _modifier, current = await self.__run(modifier.source_url, [target])
             snapshot = await get_usage_snapshot()
-            self.assertIn(os.path.normcase(os.path.realpath(current.asset_url)), snapshot.used)
-            self.assertNotIn(os.path.normcase(os.path.realpath(old.asset_url)), snapshot.used)
+            self.assertIn(os.path.normcase(os.path.realpath(Path(current.asset_url).parent)), snapshot.used)
+            self.assertNotIn(os.path.normcase(os.path.realpath(Path(old.asset_url).parent)), snapshot.used)
             self.assertIs(self.__queue.usage_snapshot_provider, get_usage_snapshot)
             # Confirm deletion of both graphs and expect only the unused output folder to disappear.
             await self.__delete(first, Path(modifier.output_url))
@@ -79,18 +79,34 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
             self.assertTrue(Path(current.asset_url).is_file())
             self.assertTrue(Path(f"{current.asset_url}.meta").is_file())
 
+    async def test_delete_graph_with_only_disconnected_layer_reference_removes_output(self):
+        """Count and remove an output when only a closed, disconnected USD file refers to it."""
+        async with self.__workflow(show_queue=True) as project:
+            graph, modifier, result = await self.__run()
+            # Save a reference in a separate USD file, without attaching it to the open project.
+            disconnected = project / "disconnected.usda"
+            stage = Usd.Stage.CreateNew(disconnected.as_posix())
+            model = Path(result.asset_url)
+            self.assertTrue(stage.DefinePrim("/Keep").GetReferences().AddReference(model.as_posix()))
+            self.assertTrue(stage.GetPrimAtPath("/Keep").GetChildren())
+            stage.Save()
+            stage = None
+            self.assertTrue(model.is_file())
+            # Delete must count the published files and remove them without removing the disconnected referrer.
+            await self.__delete(graph, Path(modifier.output_url))
+            self.assertFalse(model.exists())
+            self.assertTrue(disconnected.is_file())
+
     async def test_delete_producer_with_pending_modifier_keeps_source_and_consumer_runs(self):
         """Keep a deleted producer's source until its queued modifier finishes execution."""
         # Publish a source, then stop dispatch so its consumer remains queued during producer deletion.
         async with self.__workflow():
             producer, _modifier, result = await self.__run()
-            JobQueueSettings().set_scheduler_enabled(False)
-            status = f"{_QUEUE_TITLE}//Frame/**/Label[*].identifier=='scheduler_status'"
-            await self.__wait(lambda: (label := ui_test.find(status)) and label.widget.text == "Stopped")
+            await self.__pause_scheduler()
             # Persist a modifier input that refers to the producer's output and expect its source to survive deletion.
             AssetModifierSettings().set_value(ScaleMeshTestModifier, FILE_INPUT, Path(result.asset_url))
             _consumer, modifier, terminal = await self.__run(pending=True)
-            self.assertIs(self.__queue.get_job_snapshot(modifier.job_id).state, JobState.QUEUED)
+            await self.__wait_queued(modifier.job_id)
             await self.__keep(producer, result.asset_url)
             # Resume dispatch and expect the queued consumer to finish with a real mesh output.
             JobQueueSettings().set_scheduler_enabled(True)
@@ -117,7 +133,7 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
                         stage = None
                         self.assertFalse(Path(source).is_relative_to(project))
                     # Queue both ComfyUI job types and expect their saved inputs to retain the source path.
-                    JobQueueSettings().set_scheduler_enabled(False)
+                    await self.__pause_scheduler()
                     binding = ComfyUIInputBinding("1.inputs.mesh_file_path", RemixType.MESH_FILE_PATH, source)
                     prompt = {"1": {"class_type": "RTXRemixImportMeshNode", "inputs": {"mesh_file_path": source}}}
                     request = ComfyUIWorkflowRequest(
@@ -127,68 +143,99 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
                     for job in consumers.jobs:
                         consumers.bind(job, job.WORKFLOW_REQUEST, request)
                     for handle in self.__record(consumers):
-                        self.assertIs(self.__queue.get_job_snapshot(handle.job_id).state, JobState.QUEUED)
+                        await self.__wait_queued(handle.job_id)
                         saved = self.__queue.resolve_job_inputs(handle.job_id)[ComfyUIJob.WORKFLOW_REQUEST]
                         self.assertEqual(saved.input_bindings[0].source, source)
                     # Delete the producer graph and expect its direct or transitive input file to remain.
                     await self.__keep(producer, protected, metadata=not external)
 
-    async def test_delete_graph_keeps_closed_references_and_failed_project_scan(self):
-        """Remove graph records but keep outputs after a closed reference or an unrelated project scan failure."""
-        for invalid_scan in (False, True):
-            with self.subTest(invalid_scan=invalid_scan), TemporaryDirectory() as directory:
-                # Publish an output and prepare either a closed referrer or an independent project root.
+    async def test_delete_graph_keeps_muted_layer_references_and_unreadable_layer(self):
+        """Remove graph records but keep outputs that a muted layer refers to or that an unreadable layer can hold."""
+        for unreadable in (False, True):
+            with self.subTest(unreadable=unreadable), TemporaryDirectory() as directory:
+                # Publish an output and prepare a second project in an independent folder.
                 async with self.__workflow() as project:
-                    graph, modifier, result = await self.__run()
-                    referrer = (
-                        Path(directory) / "other_project.usda"
-                        if invalid_scan
-                        else Path(modifier.output_url).parent / "closed_reference.usda"
-                    )
-                    stage = Usd.Stage.CreateNew(str(referrer))
-                    if not invalid_scan:
-                        stage.DefinePrim("/Keep").GetReferences().AddReference(result.asset_url)
-                    stage.Save()
-                    stage = None
+                    graph, _modifier, result = await self.__run()
+                    other = Path(directory) / "other_project.usda"
+                    muted_path = "./muted.usda"
+                    muted = other.parent / muted_path
+                    root = Sdf.Layer.CreateNew(str(other))
+                    if not unreadable:
+                        # Refer to the output from a sublayer of the layer that the second project mutes.
+                        nested = Usd.Stage.CreateNew(str(other.with_name("nested.usda")))
+                        nested.DefinePrim("/Keep").GetReferences().AddReference(result.asset_url)
+                        nested.Save()
+                        layer = Sdf.Layer.CreateNew(str(muted))
+                        layer.subLayerPaths.append("./nested.usda")
+                        layer.Save()
+                        root.subLayerPaths.append(muted_path)
+                    root.Save()
+                    nested = layer = root = None
                     context_name = f"graph-cleanup-{uuid.uuid4()}"
-                    context = create_context(context_name) if invalid_scan else None
-                    invalid = referrer.parent / "invalid.usda"
+                    context = create_context(context_name)
                     try:
-                        if context:
-                            # Verify both independent roots before an invalid file makes the other project unreadable.
-                            await context.open_stage_async(str(referrer))
-                            snapshot = await get_usage_snapshot()
-                            self.assertIn(os.path.normcase(os.path.realpath(project)), snapshot.verified_roots)
-                            self.assertIn(os.path.normcase(os.path.realpath(referrer.parent)), snapshot.verified_roots)
-                            self.assertFalse(referrer.parent.is_relative_to(project))
-                            self.assertFalse(project.is_relative_to(referrer.parent))
-                            invalid.write_text(
+                        # Verify both independent roots before a layer of the second project becomes unreadable.
+                        await context.open_stage_async(str(other))
+                        snapshot = await get_usage_snapshot()
+                        self.assertIn(os.path.normcase(os.path.realpath(project)), snapshot.verified_roots)
+                        self.assertIn(os.path.normcase(os.path.realpath(other.parent)), snapshot.verified_roots)
+                        self.assertFalse(other.parent.is_relative_to(project))
+                        self.assertFalse(project.is_relative_to(other.parent))
+                        if unreadable:
+                            muted.write_text(
                                 f'#usda 1.0\ndef Xform "Unclosed" (references = @{result.asset_url}@) {{',
                                 encoding="utf-8",
                             )
+                        # Mute the layer so the stage does not compose it, and expect the provider to read it anyway.
+                        stage = context.get_stage()
+                        stage.MuteLayer(stage.GetRootLayer().ComputeAbsolutePath(muted_path))
+                        stage = None
+                        if unreadable:
                             self.assertEqual((await get_usage_snapshot()).verified_roots, frozenset())
-                        # Remove the graph and expect the closed reference or failed scan to preserve the output.
-                        await self.__keep(graph, result.asset_url, invalid_scan=invalid_scan)
+                        # Remove the graph and expect the muted reference or the unreadable layer to preserve the output.
+                        await self.__keep(graph, result.asset_url, unreadable=unreadable, used=not unreadable)
                     finally:
-                        # Close the extra project and remove its invalid file before the workflow restores the queue.
-                        invalid.unlink(missing_ok=True)
-                        if context:
-                            await context.close_stage_async()
-                            destroy_context(context_name)
+                        # Close the second project before the workflow restores the queue.
+                        await context.close_stage_async()
+                        destroy_context(context_name)
 
-    async def __keep(self, graph, path, *, invalid_scan=False, metadata=True):
+    async def test_delete_graph_keeps_texture_of_project_layer_in_capture_folder(self):
+        """Keep an output that a project sublayer beside the capture layer uses as a texture."""
+        async with self.__workflow() as project:
+            graph, modifier, result = await self.__run()
+            (texture,) = result.texture_result.items
+            texture_path = Path(texture.asset_url)
+            self.assertEqual(texture_path.suffix, ".dds")
+            self.assertTrue(texture_path.is_relative_to(Path(modifier.output_url)))
+            self.assertTrue(texture_path.is_file())
+            # Store a project layer beside the capture layer and point a texture input at the output.
+            captures = project / "deps/captures"
+            self.assertTrue((captures / "capture.usda").is_file())
+            layer = Usd.Stage.CreateNew(str(captures / "beside.usda"))
+            shader = layer.DefinePrim("/Looks/Shader", "Shader")
+            shader.CreateAttribute("inputs:diffuse_texture", Sdf.ValueTypeNames.Asset).Set(
+                Sdf.AssetPath(texture_path.as_posix())
+            )
+            layer.Save()
+            layer = shader = None
+            get_context("").get_stage().GetRootLayer().subLayerPaths.append("./deps/captures/beside.usda")
+            # Remove the graph and expect the texture input to preserve the output.
+            await self.__keep(graph, texture_path, used=True)
+
+    async def __keep(self, graph, path, *, unreadable=False, metadata=True, used=False):
         snapshot = await get_usage_snapshot()
         root = os.path.normcase(os.path.realpath(self.__project))
-        self.assertEqual(root in snapshot.verified_roots, not invalid_scan)
-        self.assertNotIn(os.path.normcase(os.path.realpath(path)), snapshot.used)
-        await asyncio.to_thread(self.__queue.delete_graphs, [graph.graph_id], snapshot)
+        self.assertEqual(root in snapshot.verified_roots, not unreadable)
+        self.assertEqual(os.path.normcase(os.path.realpath(Path(path).parent)) in snapshot.used, used)
+        retained = await asyncio.to_thread(self.__queue.delete_graphs, [graph.graph_id], snapshot)
+        self.assertEqual(retained, ())
         self.assertNotIn(graph.graph_id, {item.graph_id for item in self.__queue.get_graph_snapshots()})
         self.assertTrue(Path(path).is_file())
         if metadata:
             self.assertTrue(Path(f"{path}.meta").is_file())
 
     @asynccontextmanager
-    async def __workflow(self, *, selected=False):
+    async def __workflow(self, *, selected=False, show_queue=False):
         settings = get_settings()
         keys = [AUTO_APPLY_SETTING_PATH, SCHEDULER_ENABLED_SETTING_PATH, f"{SETTINGS_ROOT}/active_modifier"]
         keys.extend(
@@ -201,8 +248,8 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
         modifier_settings = AssetModifierSettings()
         get_instance().register_plugins([ScaleMeshTestModifier])
         try:
-            ui.Workspace.show_window(_QUEUE_TITLE, True)
-            window.position_x, window.position_y, window.width, window.height = 0, 0, 1200, 600
+            # API-only tests do not need a live widget that refreshes rows during worker deletion.
+            ui.Workspace.show_window(_QUEUE_TITLE, show_queue)
             modifier_settings.set_active_modifier_name(ScaleMeshTestModifier.name)
             source = SourceGetter.SELECTED if selected else SourceGetter.CONSTANT
             modifier_settings.set_value(ScaleMeshTestModifier, SOURCE_INPUT, source)
@@ -216,6 +263,7 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
                 try:
                     yield self.__project
                 finally:
+                    ui.Workspace.show_window(_QUEUE_TITLE, False)
                     JobQueueSettings().set_scheduler_enabled(False)
                     scheduler = handlers._scheduler
                     scheduler.pause()
@@ -274,12 +322,24 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
         self.assertIs(snapshot.apply_disposition, ApplyDisposition.APPLIED, snapshot.apply_error)
         return graph, modifier, result
 
+    async def __pause_scheduler(self):
+        # Stop dispatch through the setting that the queue's Stop button changes, and wait until the queue pauses.
+        JobQueueSettings().set_scheduler_enabled(False)
+        await self.__wait(lambda: not handlers._scheduler.is_running())
+
+    async def __wait_queued(self, job_id):
+        # A claim that started before the pause can hold a new job for a moment. A paused queue releases that claim.
+        await self.__wait(lambda: self.__queue.get_job_snapshot(job_id).state is JobState.QUEUED)
+
     async def __wait(self, condition):
         async with asyncio.timeout(10):
             while not condition():
                 await ui_test.human_delay()
 
     async def __delete(self, graph, unused=None):
+        # Set the test layout after the workspace applies its defaults on the first frame.
+        window = ui.Workspace.get_window(_QUEUE_TITLE)
+        window.position_x, window.position_y, window.width, window.height = 0, 0, 1200, 600
         directories = [
             self.__queue.get_job_directory(job.job_id)
             for job in graph.jobs
@@ -289,8 +349,14 @@ class TestJobQueueGraphCleanupE2E(AsyncTestCase):
             directories.append(unused)
         count = sum(len(files) for directory in directories for _root, _children, files in os.walk(directory))
         button = f"{_QUEUE_TITLE}//Frame/**/Image[*].identifier=='delete_graph_{graph.graph_id}'"
-        await self.__wait(lambda: (item := ui_test.find(button)) and item.widget.enabled and item.size.x > 0)
-        await ui_test.human_delay()
+        await self.__wait(
+            lambda: (
+                (item := ui_test.find(button))
+                and item.widget.enabled
+                and item.size.x > 0
+                and window.position_x < item.center.x < window.position_x + window.width
+            )
+        )
         await ui_test.find(button).click()
         title = "Delete Job Graph"
         await self.__wait(

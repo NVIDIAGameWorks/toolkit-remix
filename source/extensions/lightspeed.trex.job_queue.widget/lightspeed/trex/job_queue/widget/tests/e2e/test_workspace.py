@@ -19,9 +19,9 @@ import omni.ext
 import omni.kit.app
 import omni.kit.test
 from lightspeed.common.constants import WindowNames
+from lightspeed.trex.asset_pipeline.core import get_usage_snapshot
 from lightspeed.trex.job_queue.widget.display_adapter import DISPLAY_ADAPTERS
 from lightspeed.trex.job_queue.widget.extension import JobQueueWidgetExtension
-from lightspeed.trex.job_queue.widget.usage_provider import get_usage_snapshot
 from lightspeed.trex.utils.widget.workspace import WorkspaceWindowBase
 from omni import ui
 from omni.flux.job_queue.core import get_job_queue

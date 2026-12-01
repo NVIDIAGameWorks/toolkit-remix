@@ -18,10 +18,10 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
+from lightspeed.trex.asset_pipeline.core import get_usage_snapshot
 from lightspeed.trex.job_queue.widget import extension
 from lightspeed.trex.job_queue.widget.display_adapter import DISPLAY_ADAPTERS
 from lightspeed.trex.job_queue.widget.extension import JobQueueWidgetExtension
-from lightspeed.trex.job_queue.widget.usage_provider import get_usage_snapshot
 from omni.kit.test import AsyncTestCase
 
 

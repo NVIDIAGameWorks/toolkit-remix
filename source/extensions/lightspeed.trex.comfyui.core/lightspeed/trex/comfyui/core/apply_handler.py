@@ -421,6 +421,7 @@ class ComfyUIAssetApplyHandler(ApplyHandler[MeshOptimizationResult, ComfyUIAsset
             if target.mesh_apply_behavior is OutputApplyBehavior.NONE
             else _reference_state(
                 stage,
+                target_layer,
                 target.reference_targets,
                 asset_url,
                 replace=target.mesh_apply_behavior is OutputApplyBehavior.REPLACE,
@@ -465,7 +466,6 @@ class ComfyUIAssetApplyHandler(ApplyHandler[MeshOptimizationResult, ComfyUIAsset
                         target_layer,
                         target.reference_targets,
                         value.asset_url,
-                        context_name=target.context_name,
                         replace=target.mesh_apply_behavior is OutputApplyBehavior.REPLACE,
                     )
             _replace_textures(target.context_name, target_layer, replacements)
@@ -495,8 +495,9 @@ class ComfyUIAssetApplyHandler(ApplyHandler[MeshOptimizationResult, ComfyUIAsset
         Raises:
             ApplyExecutionError: The target changed outside this job, or the stage restore failed.
 
-        A reverted Replace composes the source model again: on the owner itself when the owner is a Remix
-        reference child that Apply replaced in place, otherwise as a marked Remix reference child of its owner.
+        For Replace on an ordinary owner, Revert deletes the generated child and restores sources at their saved
+        positions. Older jobs without positions restore their sources at the front of the list.
+        On a Remix reference owner, the source replaces the generated reference in its slot on the same prim.
         """
         stage, target_layer = _get_apply_stage(target)
         replacements = _get_replacements(value.texture_result, target.texture_targets)
