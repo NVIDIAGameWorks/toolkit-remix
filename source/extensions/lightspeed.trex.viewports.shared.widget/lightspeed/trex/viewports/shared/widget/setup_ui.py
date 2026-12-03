@@ -45,8 +45,7 @@ from lightspeed.trex.viewports.properties_pane.widget import EnumItems as _Prope
 from lightspeed.trex.viewports.properties_pane.widget import SetupUI as _PropertiesPaneSetupUI
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from omni.flux.utils.common.decorators import ignore_function_decorator as _ignore_function_decorator
-from omni.kit.app import SettingChangeSubscription
-from omni.kit.viewport.actions.actions import toggle_mesh_visibility, toggle_skeleton_visibility
+from omni.kit.viewport.actions.actions import toggle_viewport_visibility as _toggle_viewport_visibility
 from omni.kit.viewport.utility import frame_viewport_prims as _frame_viewport_prims
 from omni.kit.viewport.utility import frame_viewport_selection as _frame_viewport_selection
 
@@ -60,6 +59,8 @@ _REMIX_FAILURE_DIALOG_SHOWN = False
 _PROPERTY_PANEL_MIN_WIDTH = 240
 _PROPERTY_VIEWPORT_SPLITTER_WIDTH = 12
 _STAGE_OPENED_REASON = "stage-opened"
+_TYPE_VISIBILITY_DEFAULTS = {"cameras": True, "skeletons": False, "audio": True, "meshes": True}
+_TYPE_VISIBILITY_PATH = "/app/viewport/usdcontext-{context}/scene/{kind}/visible"
 
 
 def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Renderer failed to initialize") -> bool:
@@ -92,10 +93,6 @@ def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Rende
 class SetupUI(_WorkspaceWidget):
     """Manage the Remix viewport and its adjacent Properties pane."""
 
-    TYPE_VISIBILITY = {
-        "Skeletons": (False, toggle_skeleton_visibility),
-        "Meshes": (True, toggle_mesh_visibility),
-    }
     viewport_counts = {}
     _REMIX_TIMEOUT_FRAMES_SETTING = "exts/lightspeed/hydra/remix/startupTimeoutFrames"
     _REMIX_VIEWPORT_STABLE_FRAMES_SETTING = "exts/lightspeed/trex/viewports/shared/widget/remixViewportStableFrames"
@@ -112,6 +109,7 @@ class SetupUI(_WorkspaceWidget):
         """Create the viewport for the given USD context."""
         super().__init__()
         self._type_visibility_subscriptions = []
+        self._type_visibility_restored = False
 
         self._default_attr = {
             "_registered": None,
@@ -180,21 +178,9 @@ class SetupUI(_WorkspaceWidget):
         self.__create_ui()
         update_viewport_menu_style()
 
+        self._bind_type_visibility()
         self._subscribe_stage_events()
-        for label in self.TYPE_VISIBILITY:
-            path = self.type_visibility_setting(label, self.viewport_api)
-            self._type_visibility_subscriptions.append(
-                SettingChangeSubscription(path, partial(self._apply_type_visibility, label))
-            )
         self._restore_type_visibility()
-
-    @staticmethod
-    def type_visibility_setting(label: str, viewport_api: ViewportAPI) -> str:
-        """Return the persistent setting path for a Show By Type row in this USD context."""
-        context = viewport_api.usd_context_name or "default"
-        path = f"/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType/{context}/{label}"
-        carb.settings.get_settings().set_default(path, SetupUI.TYPE_VISIBILITY[label][0])
-        return path
 
     @classmethod
     def next_unique_viewport_name(cls, context_name: str) -> str:
@@ -316,18 +302,48 @@ class SetupUI(_WorkspaceWidget):
     def _on_viewport_frame_mouse_pressed(self, x: float, y: float, button: int, modifier: int):
         self.set_active(True)
 
-    def _apply_type_visibility(self, label: str, *_) -> None:
-        """Apply one saved Show By Type preference to the viewport if a stage is open."""
+    def _bind_type_visibility(self) -> None:
+        """Initialize context visibility and mirror it to Kit's menu and the saved choices."""
+        settings = carb.settings.get_settings()
         viewport = self.viewport_api
-        if viewport.stage is not None:
-            path = self.type_visibility_setting(label, viewport)
-            _, set_visibility = self.TYPE_VISIBILITY[label]
-            set_visibility(viewport, visible=carb.settings.get_settings().get_as_bool(path))
+        context = viewport.usd_context_name
+        preference_root = f"/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType/{context or 'default'}"
+
+        def sync_visibility(live_path: str, menu_path: str, preference_path: str, *_) -> None:
+            visible = settings.get_as_bool(live_path)
+            settings.set(menu_path, visible)
+            settings.set(preference_path, visible)
+
+        for kind, default in _TYPE_VISIBILITY_DEFAULTS.items():
+            live_path = _TYPE_VISIBILITY_PATH.format(context=context, kind=kind)
+            menu_path = f"/persistent/app/viewport/{viewport.id}/scene/{kind}/visible"
+            preference_path = f"{preference_root}/{kind.capitalize()}"
+            settings.set_default(preference_path, default)
+            settings.set_default(live_path, settings.get_as_bool(preference_path))
+            settings.set(menu_path, settings.get_as_bool(live_path))
+            self._type_visibility_subscriptions.append(
+                omni.kit.app.SettingChangeSubscription(
+                    live_path, partial(sync_visibility, live_path, menu_path, preference_path)
+                )
+            )
 
     def _restore_type_visibility(self, _event: Event | None = None) -> None:
-        """Restore the viewport's type visibility preferences for the current stage."""
-        for label in self.TYPE_VISIBILITY:
-            self._apply_type_visibility(label)
+        """Apply hidden types to the first stage and hand off later stage opens to Kit."""
+        viewport = self.viewport_api
+        if self._type_visibility_restored or viewport.stage is None:
+            return
+
+        settings = carb.settings.get_settings()
+        hidden_types = []
+        for kind in _TYPE_VISIBILITY_DEFAULTS:
+            live_path = _TYPE_VISIBILITY_PATH.format(context=viewport.usd_context_name, kind=kind)
+            if not settings.get_as_bool(live_path):
+                hidden_types.append(f"scene/{kind}")
+                # Kit installs its stage-open watcher only after a visibility transition on an open stage.
+                settings.set(live_path, True)
+        if hidden_types:
+            _toggle_viewport_visibility(hidden_types, viewport, visible=False)
+            self._type_visibility_restored = True
 
     def _subscribe_stage_events(self):
         """Observe stage changes to restore type visibility and manage renderer activation."""

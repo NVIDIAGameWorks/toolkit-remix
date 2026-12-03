@@ -42,9 +42,10 @@ from lightspeed.trex.viewports.shared.widget.tools import teleport as _teleport_
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.kit import ui_test
 from omni.kit.ui_test import Vec2
+from omni.kit.ui_test.query import MenuRef
 from omni.kit.widget.prompt import PromptManager as _PromptManager
 from omni.ui.tests.test_base import OmniUiTest
-from pxr import UsdGeom, UsdRender
+from pxr import Usd, UsdGeom, UsdRender, UsdSkel
 
 if TYPE_CHECKING:
     from lightspeed.trex.viewports.shared.widget.setup_ui import SetupUI as _ViewportSetupUI
@@ -220,6 +221,127 @@ class TestSharedViewportWidget(OmniUiTest):
             self.assertTrue(is_remix_extern_ready(), "The application did not initialize the Remix extern")
         finally:
             await self.__destroy(window, [widget])
+
+    async def __open_show_by_type(self, display_widget):
+        """Open the native Display submenu for a viewport."""
+        display = MenuRef(display_widget.widget, display_widget.path)
+        await display.click()
+        await ui_test.human_delay()
+        show_by_type = display.find_menu("Show By Type")
+        self.assertIsNotNone(show_by_type)
+        await ui_test.emulate_mouse_move(show_by_type.center)
+        await ui_test.human_delay()
+        return show_by_type
+
+    async def test_show_by_type_first_click_persists_visibility_per_context(self):
+        """Apply mesh and skeleton visibility from the native menu and restore saved choices."""
+        settings = carb.settings.get_settings()
+        mesh_path = "/Root/Toto"
+        skeleton_path = "/Skeleton"
+        stage_path = _get_test_data("usd/project_example/ingested_assets/source/cube.usda")
+        context_a, context_b = [omni.usd.get_context(name) for name in (_CONTEXT_NAME, _CONTEXT_2_NAME)]
+        preference_root = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
+        mesh_preference_a = f"{preference_root}/{_CONTEXT_NAME}/Meshes"
+        skeleton_preference_a = f"{preference_root}/{_CONTEXT_NAME}/Skeletons"
+        mesh_preference_b = f"{preference_root}/{_CONTEXT_2_NAME}/Meshes"
+        skeleton_preference_b = f"{preference_root}/{_CONTEXT_2_NAME}/Skeletons"
+        live_paths = [
+            f"/app/viewport/usdcontext-{context}/scene/{kind}/visible"
+            for context in (_CONTEXT_NAME, _CONTEXT_2_NAME)
+            for kind in ("meshes", "skeletons")
+        ]
+        previous_settings = {
+            path: settings.get(path)
+            for path in (
+                mesh_preference_a,
+                skeleton_preference_a,
+                mesh_preference_b,
+                skeleton_preference_b,
+                *live_paths,
+            )
+        }
+
+        def visibility(context, path=mesh_path):
+            return UsdGeom.Imageable.Get(context.get_stage(), path).ComputeVisibility()
+
+        # Both contexts start with a visible mesh. Add an isolated skeleton to the first stage.
+        success, error = await context_a.open_stage_async(stage_path)
+        self.assertTrue(success, error)
+        stage = context_a.get_stage()
+        with Usd.EditContext(stage, stage.GetSessionLayer()):
+            UsdSkel.Skeleton.Define(stage, skeleton_path)
+        del stage
+        self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
+        window = None
+        try:
+            # Start the second viewport with saved hidden meshes and no live visibility settings.
+            settings.set(mesh_preference_a, True)
+            settings.set(skeleton_preference_a, False)
+            settings.set(mesh_preference_b, False)
+            settings.set(skeleton_preference_b, False)
+            for path in live_paths:
+                settings.destroy_item(path)
+            window, widgets = await self.__setup_widget()
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.inherited)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.invisible)
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.invisible)
+
+            # Open Show By Type in the first viewport. Meshes starts checked, Skeletons unchecked.
+            displays = ui_test.find_all(f"{window.title}//Frame/**/Menu[*].text=='Display'")
+            self.assertEqual(len(displays), 2)
+            show_by_type = await self.__open_show_by_type(displays[0])
+            mesh_rows = [
+                row
+                for row in show_by_type.find_all("**/")
+                if isinstance(row.widget, ui.MenuItem) and row.widget.text == "Meshes"
+            ]
+            self.assertEqual(len(mesh_rows), 1)
+            meshes = show_by_type.find_menu("Meshes")
+            skeletons = show_by_type.find_menu("Skeletons")
+            self.assertIsNotNone(meshes)
+            self.assertIsNotNone(skeletons)
+            self.assertTrue(meshes.widget.delegate.selected)
+            self.assertFalse(skeletons.widget.delegate.selected)
+
+            # The first click hides meshes and updates both the menu and saved preference.
+            await meshes.click()
+            await ui_test.human_delay()
+            self.assertFalse(meshes.widget.delegate.selected)
+            self.assertIs(settings.get(mesh_preference_a), False)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+
+            # One click also shows the skeleton and saves its checked state.
+            await skeletons.click()
+            await ui_test.human_delay()
+            self.assertTrue(skeletons.widget.delegate.selected)
+            self.assertIs(settings.get(skeleton_preference_a), True)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.inherited)
+
+            # Reopen the first stage while its viewport is active. Its meshes remain hidden.
+            success, error = await context_a.open_stage_async(stage_path)
+            self.assertTrue(success, error)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+
+            # Showing meshes in the second viewport leaves the first viewport's meshes hidden.
+            show_by_type = await self.__open_show_by_type(displays[1])
+            meshes = show_by_type.find_menu("Meshes")
+            self.assertIsNotNone(meshes)
+            self.assertFalse(meshes.widget.delegate.selected)
+            await meshes.click()
+            await ui_test.human_delay()
+            self.assertTrue(meshes.widget.delegate.selected)
+            self.assertIs(settings.get(mesh_preference_b), True)
+            self.assertIs(settings.get(mesh_preference_a), False)
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+        finally:
+            if window is not None:
+                await self.__destroy(window, widgets)
+            for path, value in previous_settings.items():
+                if value is None:
+                    settings.destroy_item(path)
+                else:
+                    settings.set(path, value)
 
     async def test_terminal_remix_failure_dialog_requests_quit_for_each_dismissal_path(self):
         """Request app exit for every user-visible way to dismiss a terminal Remix failure."""

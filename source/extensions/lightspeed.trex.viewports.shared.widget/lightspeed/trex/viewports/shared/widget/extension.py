@@ -18,12 +18,11 @@
 from __future__ import annotations
 
 import contextlib
-from functools import partial
 from typing import TYPE_CHECKING
 
 import carb
 import omni.ext
-from lightspeed.common.constants import VIEWPORT_MENU_SHOW_BY_TYPE, GlobalEventNames
+from lightspeed.common.constants import GlobalEventNames
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.light.gizmos.layer import LightGizmosLayer as _LightGizmosLayer
 from lightspeed.particle.gizmos.layer import ParticleGizmosLayer as _ParticleGizmosLayer
@@ -35,8 +34,6 @@ from lightspeed.trex.viewports.manipulators import grid_default_factory as _mani
 from lightspeed.trex.viewports.manipulators import prim_transform_default_factory as _prim_transform_manipulator
 from lightspeed.trex.viewports.manipulators import selection_default_factory as _manipulator_selection_default
 from lightspeed.ui_scene.light_manipulator.layer import LightManipulatorLayer as _LightManipulatorLayer
-from omni.kit.viewport.menubar.core import CategoryStateItem
-from omni.kit.viewport.menubar.display import get_instance as get_display_menu
 from omni.kit.viewport.registry import RegisterScene, RegisterViewportLayer
 from omni.kit.widget.toolbar import get_instance as _get_toolbar_instance
 
@@ -119,16 +116,8 @@ class TrexViewportSharedExtension(omni.ext.IExt):
         self.__frame_prims_sub = None
 
     def on_startup(self, ext_id):
-        """Register shared viewport controls and create the main viewport window."""
         carb.log_info("[lightspeed.trex.viewports.shared.widget] Startup")
         _apply_integrated_viewport_ui_settings()
-        self._type_rows = [
-            CategoryStateItem(label, get_setting_path_fn=partial(_ViewportSetupUI.type_visibility_setting, label))
-            for label in _ViewportSetupUI.TYPE_VISIBILITY
-        ]
-        display_menu = get_display_menu()
-        for item in self._type_rows:
-            display_menu.register_custom_category_item(VIEWPORT_MENU_SHOW_BY_TYPE, item)
         self.__add_tools()
         self.__register_hotkeys()
         self.__frame_prims_sub = _get_event_manager_instance().subscribe_global_custom_event(
@@ -217,12 +206,7 @@ class TrexViewportSharedExtension(omni.ext.IExt):
         return viewport.frame_viewport_selection(paths)
 
     def on_shutdown(self):
-        """Remove shared viewport controls and release the main viewport window."""
         carb.log_info("[lightspeed.trex.viewports.shared.widget] Shutdown")
-        display_menu = get_display_menu()
-        for item in self._type_rows:
-            display_menu.deregister_custom_category_item(VIEWPORT_MENU_SHOW_BY_TYPE, item)
-        self._type_rows.clear()
         if self.__registered:
             self.__unregister_scenes(self.__registered)
         self.__remove_tools()

@@ -33,8 +33,6 @@ icon = "data/icon.png"
 "omni.flux.utils.common" = {}
 "omni.appwindow" = {}
 "omni.kit.viewport.actions" = {}
-"omni.kit.viewport.menubar.core" = {}
-"omni.kit.viewport.menubar.display" = {}
 "omni.kit.viewport.utility" = {}
 "omni.kit.hotkeys.core" = {}
 "omni.kit.notification_manager" = {}
@@ -79,6 +77,7 @@ args = [
     "--/exts/omni.kit.viewport.window/startup/disableWindowOnLoad=true",
     "--/exts/omni.kit.viewport.window/startup/showOnLaunch=false",
     "--/exts/omni.kit.viewport.window/windowMenu/entryCount=0",
+    "--/exts/omni.kit.viewport.menubar.display/showByType/exclude_list/0=Lights",
     "--/exts/lightspeed/trex/viewports/shared/widget/registerOpenGLSceneLayers=false",
 ]
 
