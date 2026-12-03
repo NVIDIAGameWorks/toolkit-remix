@@ -23,41 +23,53 @@ from omni.kit.test import AsyncTestCase
 
 
 class TestSetupUIDestroy(AsyncTestCase):
-    async def test_destroy_with_mass_ingest_widget_destroys_and_clears_child(self):
+    async def test_destroy_with_owned_children_destroys_and_clears_them(self):
+        """Release the validator and preview with the ingestion layout."""
         # Arrange
         setup_ui = SetupUI.__new__(SetupUI)
         setup_ui._sub_mass_cores_started = []
         setup_ui._sub_mass_cores_finished = []
         setup_ui._mass_cores_are_running = {}
         setup_ui._mass_ingest_widget = MagicMock()
+        setup_ui._viewport = MagicMock()
         setup_ui.root_widget = MagicMock()
         mass_ingest_widget = setup_ui._mass_ingest_widget
+        viewport = setup_ui._viewport
 
         # Act
         setup_ui.destroy()
 
         # Assert
         mass_ingest_widget.destroy.assert_called_once()
+        viewport.show.assert_called_once_with(False)
+        viewport.destroy.assert_called_once()
         self.assertIsNone(setup_ui._mass_ingest_widget)
+        self.assertIsNone(setup_ui._viewport)
 
-    async def test_destroy_after_destroy_does_not_destroy_mass_ingest_widget_again(self):
+    async def test_destroy_after_teardown_leaves_children_released(self):
+        """Keep repeated layout teardown safe after releasing the children."""
         # Arrange
         setup_ui = SetupUI.__new__(SetupUI)
         setup_ui._sub_mass_cores_started = []
         setup_ui._sub_mass_cores_finished = []
         setup_ui._mass_cores_are_running = {}
         setup_ui._mass_ingest_widget = MagicMock()
+        setup_ui._viewport = MagicMock()
         setup_ui.root_widget = MagicMock()
         mass_ingest_widget = setup_ui._mass_ingest_widget
+        viewport = setup_ui._viewport
         setup_ui.destroy()
         mass_ingest_widget.destroy.reset_mock()
+        viewport.destroy.reset_mock()
 
         # Act
         setup_ui.destroy()
 
         # Assert
         mass_ingest_widget.destroy.assert_not_called()
+        viewport.destroy.assert_not_called()
         self.assertIsNone(setup_ui._mass_ingest_widget)
+        self.assertIsNone(setup_ui._viewport)
 
 
 class TestSetupUIVisibility(AsyncTestCase):

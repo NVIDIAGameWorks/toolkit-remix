@@ -78,6 +78,10 @@ class SetupUI(_WorkspaceWidget):
         if self._mass_ingest_widget:
             self._mass_ingest_widget.destroy()
         self._mass_ingest_widget = None
+        if self._viewport is not None:
+            self._viewport.show(False)
+            self._viewport.destroy()
+        self._viewport = None
         self.root_widget = None
 
     def _create_layout(self):

@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.4.8]
+### Fixed
+- Released the owned preview viewport and its listeners when the layout is destroyed.
+
 ## [1.4.7]
 ### Fixed
 - Propagated ingestion window and preview-panel visibility to the viewport so hidden previews defer renderer initialization and resume when shown.

@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
+from functools import partial as _partial
 from typing import TYPE_CHECKING
+from urllib.parse import quote as _quote
 
 import carb
 import carb.input
@@ -61,6 +62,14 @@ _PROPERTY_VIEWPORT_SPLITTER_WIDTH = 12
 _STAGE_OPENED_REASON = "stage-opened"
 _TYPE_VISIBILITY_DEFAULTS = {"cameras": True, "skeletons": False, "audio": True, "meshes": True}
 _TYPE_VISIBILITY_PATH = "/app/viewport/usdcontext-{context}/scene/{kind}/visible"
+_TYPE_VISIBILITY_PREFERENCE_ROOT = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
+
+
+def _type_visibility_preference_root(context: str) -> str:
+    """Return the saved visibility namespace for a USD context."""
+    # Keep StageCraft's existing default keys while reserving a child for the literal name.
+    context_key = "default/named" if context == "default" else _quote(context, safe="") or "default"
+    return f"{_TYPE_VISIBILITY_PREFERENCE_ROOT}/{context_key}"
 
 
 def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Renderer failed to initialize") -> bool:
@@ -307,7 +316,7 @@ class SetupUI(_WorkspaceWidget):
         settings = carb.settings.get_settings()
         viewport = self.viewport_api
         context = viewport.usd_context_name
-        preference_root = f"/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType/{context or 'default'}"
+        preference_root = _type_visibility_preference_root(context)
 
         def sync_visibility(live_path: str, menu_path: str, preference_path: str, *_) -> None:
             visible = settings.get_as_bool(live_path)
@@ -323,11 +332,11 @@ class SetupUI(_WorkspaceWidget):
             settings.set(menu_path, settings.get_as_bool(live_path))
             self._type_visibility_subscriptions.append(
                 omni.kit.app.SettingChangeSubscription(
-                    live_path, partial(sync_visibility, live_path, menu_path, preference_path)
+                    live_path, _partial(sync_visibility, live_path, menu_path, preference_path)
                 )
             )
 
-    def _restore_type_visibility(self, _event: Event | None = None) -> None:
+    def _restore_type_visibility(self) -> None:
         """Apply hidden types to the first stage and hand off later stage opens to Kit."""
         viewport = self.viewport_api
         if self._type_visibility_restored or viewport.stage is None:
@@ -351,11 +360,6 @@ class SetupUI(_WorkspaceWidget):
         self._stage_event_subscription = [
             get_eventdispatcher().observe_event(
                 event_name=usd_context.stage_event_name(omni.usd.StageEventType.OPENED),
-                on_event=self._restore_type_visibility,
-                observer_name="lightspeed.trex.viewports.shared.widget:SetupUI._restore_type_visibility",
-            ),
-            get_eventdispatcher().observe_event(
-                event_name=usd_context.stage_event_name(omni.usd.StageEventType.OPENED),
                 on_event=self._on_stage_opened,
                 observer_name="lightspeed.trex.viewports.shared.widget:SetupUI._on_stage_opened",
             ),
@@ -370,11 +374,12 @@ class SetupUI(_WorkspaceWidget):
         ]
 
     def _on_stage_opened(self, _event):
-        """Activate the viewport and schedule renderer activation when its stage opens.
+        """Restore type visibility and activate the viewport when its stage opens.
 
         Args:
             _event: Unused stage open event.
         """
+        self._restore_type_visibility()
         self.set_active(True)
         self._schedule_remix_renderer_activation(_STAGE_OPENED_REASON)
 

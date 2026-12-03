@@ -116,6 +116,23 @@ def _create_renderer_readiness_fixture(stage):
 class TestSetupUI(omni.kit.test.AsyncTestCase):
     """Unit coverage for renderer-startup helpers; full viewport/widget interaction stays in E2E tests."""
 
+    async def test_type_visibility_preference_root_distinguishes_context_names(self):
+        """Keep saved choices separate while preserving the existing StageCraft and IngestCraft keys."""
+        # Arrange
+        root = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
+        expected_paths = {
+            "": f"{root}/default",
+            "default": f"{root}/default/named",
+            "default/named": f"{root}/default%2Fnamed",
+            "ingestcraft": f"{root}/ingestcraft",
+        }
+
+        # Act
+        paths = {context: _setup_ui._type_visibility_preference_root(context) for context in expected_paths}
+
+        # Assert
+        self.assertEqual(paths, expected_paths)
+
     async def setUp(self):
         super().setUp()
         self._original_viewport_manager = dict(_extension._VIEWPORT_MANAGER_INSTANCE)
@@ -980,6 +997,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
 
         with (
             patch.object(_setup_ui, "_get_event_manager_instance"),
+            patch.object(setup, "_restore_type_visibility"),
             patch.object(
                 setup, "_activate_remix_renderer_async", new=MagicMock(side_effect=[initial_activation, activation])
             ),
@@ -1008,7 +1026,10 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         setup._activate_remix_renderer_async = AsyncMock()
         stage_opened = SimpleNamespace()
 
-        with patch.object(_setup_ui, "_get_event_manager_instance"):
+        with (
+            patch.object(_setup_ui, "_get_event_manager_instance"),
+            patch.object(setup, "_restore_type_visibility"),
+        ):
             # Act
             setup._on_stage_opened(stage_opened)
 
