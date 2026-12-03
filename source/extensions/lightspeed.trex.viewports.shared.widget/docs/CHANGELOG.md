@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [1.9.0]
 ### Added
 - Frame requests and `SetupUI.frame_viewport_selection` report whether the viewport was framed; a frame request answers None when no viewport shows its USD context
+## [1.8.9]
+### Fixed
+- Synchronized the Skeletons and Meshes checkmarks with viewport visibility and restored each USD context's choices when a stage opens.
 
 ## [1.8.8]
 ### Changed

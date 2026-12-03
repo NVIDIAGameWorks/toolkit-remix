@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 from typing import TYPE_CHECKING
 
 import carb
@@ -44,6 +45,8 @@ from lightspeed.trex.viewports.properties_pane.widget import EnumItems as _Prope
 from lightspeed.trex.viewports.properties_pane.widget import SetupUI as _PropertiesPaneSetupUI
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from omni.flux.utils.common.decorators import ignore_function_decorator as _ignore_function_decorator
+from omni.kit.app import SettingChangeSubscription
+from omni.kit.viewport.actions.actions import toggle_mesh_visibility, toggle_skeleton_visibility
 from omni.kit.viewport.utility import frame_viewport_prims as _frame_viewport_prims
 from omni.kit.viewport.utility import frame_viewport_selection as _frame_viewport_selection
 
@@ -87,6 +90,12 @@ def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Rende
 
 
 class SetupUI(_WorkspaceWidget):
+    """Manage the Remix viewport and its adjacent Properties pane."""
+
+    TYPE_VISIBILITY = {
+        "Skeletons": (False, toggle_skeleton_visibility),
+        "Meshes": (True, toggle_mesh_visibility),
+    }
     viewport_counts = {}
     _REMIX_TIMEOUT_FRAMES_SETTING = "exts/lightspeed/hydra/remix/startupTimeoutFrames"
     _REMIX_VIEWPORT_STABLE_FRAMES_SETTING = "exts/lightspeed/trex/viewports/shared/widget/remixViewportStableFrames"
@@ -100,8 +109,9 @@ class SetupUI(_WorkspaceWidget):
     _REMIX_RENDERERS_SETTING = _HDREMIX_RENDERERS_SETTING
 
     def __init__(self, context_name):
-        """Nvidia StageCraft Viewport UI"""
+        """Create the viewport for the given USD context."""
         super().__init__()
+        self._type_visibility_subscriptions = []
 
         self._default_attr = {
             "_registered": None,
@@ -171,6 +181,20 @@ class SetupUI(_WorkspaceWidget):
         update_viewport_menu_style()
 
         self._subscribe_stage_events()
+        for label in self.TYPE_VISIBILITY:
+            path = self.type_visibility_setting(label, self.viewport_api)
+            self._type_visibility_subscriptions.append(
+                SettingChangeSubscription(path, partial(self._apply_type_visibility, label))
+            )
+        self._restore_type_visibility()
+
+    @staticmethod
+    def type_visibility_setting(label: str, viewport_api: ViewportAPI) -> str:
+        """Return the persistent setting path for a Show By Type row in this USD context."""
+        context = viewport_api.usd_context_name or "default"
+        path = f"/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType/{context}/{label}"
+        carb.settings.get_settings().set_default(path, SetupUI.TYPE_VISIBILITY[label][0])
+        return path
 
     @classmethod
     def next_unique_viewport_name(cls, context_name: str) -> str:
@@ -292,10 +316,28 @@ class SetupUI(_WorkspaceWidget):
     def _on_viewport_frame_mouse_pressed(self, x: float, y: float, button: int, modifier: int):
         self.set_active(True)
 
+    def _apply_type_visibility(self, label: str, *_) -> None:
+        """Apply one saved Show By Type preference to the viewport if a stage is open."""
+        viewport = self.viewport_api
+        if viewport.stage is not None:
+            path = self.type_visibility_setting(label, viewport)
+            _, set_visibility = self.TYPE_VISIBILITY[label]
+            set_visibility(viewport, visible=carb.settings.get_settings().get_as_bool(path))
+
+    def _restore_type_visibility(self, _event: Event | None = None) -> None:
+        """Restore the viewport's type visibility preferences for the current stage."""
+        for label in self.TYPE_VISIBILITY:
+            self._apply_type_visibility(label)
+
     def _subscribe_stage_events(self):
-        """Activate the viewport when its stage opens, and cancel renderer activation when the stage changes."""
+        """Observe stage changes to restore type visibility and manage renderer activation."""
         usd_context = self.viewport_api.usd_context
         self._stage_event_subscription = [
+            get_eventdispatcher().observe_event(
+                event_name=usd_context.stage_event_name(omni.usd.StageEventType.OPENED),
+                on_event=self._restore_type_visibility,
+                observer_name="lightspeed.trex.viewports.shared.widget:SetupUI._restore_type_visibility",
+            ),
             get_eventdispatcher().observe_event(
                 event_name=usd_context.stage_event_name(omni.usd.StageEventType.OPENED),
                 on_event=self._on_stage_opened,
@@ -693,7 +735,9 @@ class SetupUI(_WorkspaceWidget):
         self._property_panel_frame.width = ui.Percent(result)
 
     def destroy(self):
+        """Release viewport subscriptions and cancel any pending renderer activation."""
         self._mark_destroyed()
+        self._type_visibility_subscriptions.clear()
         if self._remix_renderer_activation_task is not None and not self._remix_renderer_activation_task.done():
             self._remix_renderer_activation_task.cancel()
         _reset_default_attrs(self)

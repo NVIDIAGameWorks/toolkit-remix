@@ -5,6 +5,10 @@ This document records all notable changes to ``omni.kit.viewport.bundle`` extens
 This project adheres to `Semantic Versioning <https://semver.org/>`_.
 
 
+## [1.3.3]
+### Fixed
+- Replaced the stock Skeletons and Meshes rows in Show By Type with controls that remember IngestCraft visibility.
+
 ## [1.3.2]
 ### Fixed
 - Kept generated IngestCraft output stages on stage lighting at load to avoid a Kit 110/HdRemix crash when auto-applying the Bush Restaurant rig.
