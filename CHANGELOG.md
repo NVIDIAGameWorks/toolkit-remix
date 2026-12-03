@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced agent-plugin tags in code comments with plain comments that keep each known limit and when to revisit it.
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-fec5d13-main`
 - REMIX-6583: Replaced the `fast-version` pip package with in-repo endpoint versioning. REST requests without a version use the latest endpoint version.
+- Update Remix target dependencies: hdremix and omni_core_materials to `ext-79e500f-main`
 
 ### Fixed
 
