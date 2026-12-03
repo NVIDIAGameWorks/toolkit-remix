@@ -14,6 +14,7 @@ In your properties pane's `config/extension.toml`, add:
 ```toml
 [dependencies]
 "lightspeed.trex.properties_pane.particle.widget" = {}
+"lightspeed.trex.utils.common" = {}
 ```
 
 ### 2. Import the Widget
@@ -22,6 +23,7 @@ In your pane's `setup_ui.py`:
 
 ```python
 from lightspeed.trex.properties_pane.particle.widget import ParticleSystemPropertyWidget
+from lightspeed.trex.utils.common.particle_utils import resolve_particle_selection
 ```
 
 ### 3. Add to UI
@@ -67,7 +69,7 @@ Add a method to refresh particle properties:
 
 ```python
 def _refresh_particle_properties_widget(self):
-    """Refresh the particle properties widget based on current selection"""
+    """Refresh particle properties from the current raw selection."""
     if not self._particle_properties_widget:
         return
 
@@ -76,19 +78,12 @@ def _refresh_particle_properties_widget(self):
     if not stage:
         return
 
-    # Get selected prims
     selected_paths = usd_context.get_selection().get_selected_prim_paths()
-    particle_system_paths = []
-
-    # Filter for RemixParticleSystem prims
-    for path in selected_paths:
-        prim = stage.GetPrimAtPath(path)
-        if prim.HasAPI(PARTICLE_SCHEMA_NAME):
-            particle_system_paths.append(path)
-
-    # Refresh the widget
-    self._particle_properties_widget.refresh(particle_system_paths)
+    self._particle_properties_widget.refresh(paths=selected_paths, valid_target_paths=selected_paths)
 ```
+
+The widget resolves these raw selections through the shared particle helpers. This includes material-bound meshes and
+unconfigured selections while keeping display, editing, and creation on supported authoring targets.
 
 ### 6. Connect to Selection Events
 
@@ -108,15 +103,17 @@ Update your `_get_selection_pin_name` method:
 
 ```python
 def _get_selection_pin_name(self, for_materials: bool = False, for_particles: bool = False) -> str:
+    """Describe the current selection for a pin label."""
     # ... existing code for materials ...
 
     if for_particles:
-        # Count particle system prims
-        particle_count = 0
-        for path in selected_paths:
-            prim = stage.GetPrimAtPath(path)
-            if prim.IsValid() and prim.GetTypeName() == "RemixParticleSystem":
-                particle_count += 1
+        usd_context = omni.usd.get_context(self._context_name)
+        stage = usd_context.get_stage()
+        if not stage:
+            return "No Particle Systems"
+        selected_paths = usd_context.get_selection().get_selected_prim_paths()
+        particle_prims, _ = resolve_particle_selection(stage.GetPrimAtPath(path) for path in selected_paths)
+        particle_count = len(particle_prims)
 
         if particle_count == 1:
             return "1 Particle System"
@@ -142,4 +139,5 @@ def destroy(self):
 
 ## Usage
 
-Once integrated, the particle system properties will appear in the properties pane when RemixParticleSystem prims are selected, showing all the particle system attributes organized into logical groups.
+Once integrated, selecting a mesh or material with a supported particle emitter displays its attributes in logical groups.
+Unconfigured selections offer eligible mesh and material emitter creation actions.

@@ -29,7 +29,11 @@ USD-aware tree, state, and action widget plugins for Stage Manager views.
 Actionable row icons derived from `StageManagerStateWidgetPlugin` should use `make_action_image()`. The factory fixes
 the image width to `_icon_size`, defaults its height to `_icon_size`, and accepts a height override for icons that need
 visual adjustment. When the image is enabled and has a release callback, the factory owns its press gesture and routes
-every press through the existing Stage Manager row interaction. Left and right presses validate selection: a selected
+every press through the existing Stage Manager row interaction. By default, left and right presses validate selection: a selected
 row preserves the current selection, while an unselected row becomes the sole selection before release. The tree
 delegate opens the existing context menu for right presses; other buttons do not change selection. Passive and
 placeholder images should continue to use `ui.Image` directly so their cells retain normal row interaction.
+
+Actions that operate on their clicked row without changing the current selection can pass `select_on_left_click=False`.
+The image still owns its mouse events and forwards the release callback, while right-click selection and context menus
+remain available. Action targeting remains the concrete plugin's responsibility.

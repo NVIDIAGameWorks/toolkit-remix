@@ -22,7 +22,10 @@ from .unit.test_bounds_adapter import TestParticleBoundsAdapter
 from .unit.test_legacy_support_helper import TestLegacySupportHelper
 from .unit.test_setup_ui import TestParticleSetupUi
 
+from .e2e.test_emitter_workflow import TestEmitterWorkflow
+
 __all__ = [
+    "TestEmitterWorkflow",
     "TestLegacySilentUpgrade",
     "TestLegacySupportHelper",
     "TestParticleBoundsAdapter",

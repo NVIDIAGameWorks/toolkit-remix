@@ -87,6 +87,7 @@ class ParticleSystemsActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMa
             name=icon,
             tooltip=tooltip,
             mouse_released_fn=callback,
+            select_on_left_click=False,
         )
 
     def _build_callback(

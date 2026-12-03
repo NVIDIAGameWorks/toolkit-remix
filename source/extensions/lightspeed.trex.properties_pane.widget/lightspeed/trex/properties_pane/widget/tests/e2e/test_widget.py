@@ -23,6 +23,7 @@ import omni.kit.undo
 import omni.ui as ui
 import omni.usd
 from carb.input import KEYBOARD_MODIFIER_FLAG_CONTROL, KeyboardInput
+from lightspeed.common.constants import PARTICLE_SCHEMA_NAME
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core import LayerType as _LayerType
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
@@ -47,12 +48,15 @@ from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import arrange_windows, open_stage
 from omni.kit.ui_test import Vec2
-from pxr import Gf, Sdf, Usd
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
 __all__ = ["TestAssetReplacementsWidget"]
 
 _PARTICLE_GRADIENT_EDITOR_TITLE = "Min Color Values - Gradient Editor"
 _EDITOR_IDENTITY = "###PropertyPanelFloatingEditor_"
+_CREATE_MESH_EMITTER_BUTTON = "create_mesh_emitter_button"
+_CREATE_MATERIAL_EMITTER_BUTTON = "create_material_emitter_button"
+_PARTICLE_GRAVITY_ATTRIBUTE = "primvars:particle:gravityForce"
 
 NUM_PIN_ICONS = 4  # Object, Material, Particles, Logic
 NUM_COLLAPSABLE_FRAMES = 7  # Object, Material, Particles, Logic, Selection Tree, Bookmark Tree, History
@@ -67,6 +71,7 @@ class TestAssetReplacementsWidget(AsyncTestCase):
     PARTICLE_MESH_PATH = "/RootNode/meshes/transfer_workflow_particle_definition/mesh"
     SECOND_PARTICLE_MESH_PATH = "/RootNode/meshes/transfer_workflow_particle_override/mesh"
     NON_PARTICLE_INSTANCE_MESH_PATH = "/RootNode/instances/inst_0AB745B8BEE1F16B_0/mesh"
+    NON_PARTICLE_PROTOTYPE_MESH_PATH = "/RootNode/meshes/mesh_0AB745B8BEE1F16B/mesh"
     MATERIAL_PATH = "/RootNode/Looks/mat_BC868CE5A075ABB1"
     LIGHT_PATH = "/RootNode/lights/light_9907D0B07D040077"
 
@@ -1089,7 +1094,7 @@ class TestAssetReplacementsWidget(AsyncTestCase):
     def __get_particle_widgets(_window):
         particle_frame = ui_test.find(f"{_window.title}//Frame/**/Frame[*].identifier=='frame_particle_widget'")
         create_frame = ui_test.find(f"{_window.title}//Frame/**/Frame[*].identifier=='frame_particle_create'")
-        create_button = ui_test.find(f"{_window.title}//Frame/**/Button[*].identifier=='create_particle_system_button'")
+        create_button = ui_test.find(f"{_window.title}//Frame/**/Button[*].identifier=='{_CREATE_MESH_EMITTER_BUTTON}'")
         return particle_frame, create_frame, create_button
 
     async def test_collapse_frames_here(self):
@@ -1470,6 +1475,341 @@ class TestAssetReplacementsWidget(AsyncTestCase):
         self.assertTrue(material_label.widget.text.endswith("/SubsetMaterialA"), material_label.widget.text)
 
         await self.__destroy(_window, _wid)
+
+    async def test_select_mesh_with_material_emitter_displays_material_particle_properties(self):
+        """Show the bound emitter's properties when selecting its mesh."""
+        # Open the real Properties pane and give the fixture mesh a material emitter.
+        window, widget = await self.__setup_widget("test_select_mesh_with_material_emitter")
+        try:
+            stage = omni.usd.get_context().get_stage()
+            mesh_path = self.NON_PARTICLE_PROTOTYPE_MESH_PATH
+            mesh = stage.GetPrimAtPath(mesh_path)
+            material = UsdShade.Material(stage.GetPrimAtPath(self.MATERIAL_PATH))
+            self.assertTrue(mesh)
+            self.assertTrue(material)
+            self.assertTrue(material.GetPrim().ApplyAPI(PARTICLE_SCHEMA_NAME))
+            UsdShade.MaterialBindingAPI.Apply(mesh).Bind(material)
+
+            # Select only the mesh, as a viewport click would, without selecting a material row.
+            await self.__set_selection([mesh_path])
+
+            # Properties must display the existing material emitter instead of offering creation.
+            particle_frame, create_frame, _ = self.__get_particle_widgets(window)
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [material.GetPath()]
+                ),
+                "Expected the selected mesh's material emitter to finish refreshing",
+            )
+            self.assertTrue(particle_frame.widget.visible)
+            self.assertFalse(create_frame.widget.visible)
+            self.assertFalse(mesh.HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertEqual(widget._particle_properties_widget.property_model.prim_paths, [material.GetPath()])
+        finally:
+            await self.__destroy(window, widget)
+
+    async def __setup_particle_workflow_widget(self, title: str):
+        window, widget = await self.__setup_widget(title)
+        window.position_y = 0
+        window.height = min(window.height, ui.Workspace.get_main_window_height() - 40)
+        await ui_test.human_delay()
+        for header_text in ("LAYERS", "OBJECT PROPERTIES", "MATERIAL PROPERTIES"):
+            header = await self.__scroll_to_label(window.title, header_text)
+            await header.click()
+            await ui_test.human_delay()
+        return window, widget
+
+    async def __scroll_particle_control_into_view(self, widget, control):
+        control.widget.scroll_here_y(0.5)
+        await self.__wait_for_stable_position(control)
+        scroll_frame = widget._root_scrolling_frame
+        frame_top = scroll_frame.screen_position_y
+        frame_bottom = min(frame_top + scroll_frame.computed_height, ui.Workspace.get_main_window_height())
+        scroll_frame.scroll_y += control.center.y - (frame_top + frame_bottom) / 2
+        await self.__wait_for_stable_position(control)
+        self.assertTrue(
+            frame_top <= control.center.y <= frame_bottom,
+            f"Expected particle control at {control.center.y} within visible pane {frame_top}..{frame_bottom}",
+        )
+
+    async def __edit_particle_gravity(self, window, widget, prim: Usd.Prim, value: float):
+        display_info = _get_particle_lookup_table()[_PARTICLE_GRAVITY_ATTRIBUTE]
+        await self.__expand_group(window.title, display_info["group"])
+        await self.__scroll_to_label(window.title, display_info["name"], alignment=0.5)
+        field, *_ = self.__float_drags_for_attribute(
+            window.title, str(prim.GetPath().AppendProperty(_PARTICLE_GRAVITY_ATTRIBUTE))
+        )
+        await self.__scroll_particle_control_into_view(widget, field)
+        await field.double_click(human_delay_speed=2)
+        await ui_test.emulate_char_press(str(value))
+        await ui_test.emulate_keyboard_press(KeyboardInput.ENTER)
+        await ui_test.human_delay()
+        await self.__wait_until(
+            lambda: prim.GetAttribute(_PARTICLE_GRAVITY_ATTRIBUTE).Get() == value,
+            f"Expected the particle property edit to reach {prim.GetPath()}",
+        )
+
+    async def test_select_instance_local_schema_creates_and_edits_prototype_emitter(self):
+        """Keep a local instance schema from hiding the runtime-supported prototype creation action."""
+        # Keep an unsupported local definition so creation and editing can prove they leave it unchanged.
+        window, widget = await self.__setup_particle_workflow_widget("Instance Particle Emitter Properties")
+        stage = omni.usd.get_context("").get_stage()
+        edit_target = stage.GetEditTarget()
+        session_layer = stage.GetSessionLayer()
+        stage.SetEditTarget(session_layer)
+        try:
+            instance = stage.GetPrimAtPath(self.NON_PARTICLE_INSTANCE_MESH_PATH)
+            prototype = stage.GetPrimAtPath(self.NON_PARTICLE_PROTOTYPE_MESH_PATH)
+            self.assertTrue(instance.ApplyAPI(PARTICLE_SCHEMA_NAME))
+            instance.GetAttribute(_PARTICLE_GRAVITY_ATTRIBUTE).Set(3.0)
+            instance_schemas = session_layer.GetPrimAtPath(instance.GetPath()).GetInfo("apiSchemas")
+            self.assertFalse(prototype.HasAPI(PARTICLE_SCHEMA_NAME))
+
+            # A viewport-style selection must offer prototype creation despite the instance-local schema.
+            await self.__set_selection([self.NON_PARTICLE_INSTANCE_MESH_PATH])
+            particle_frame, create_frame, mesh_button = self.__get_particle_widgets(window)
+            await self.__wait_until(
+                lambda: (
+                    create_frame.widget.visible
+                    and mesh_button.widget.enabled
+                    and not widget._particle_properties_widget.property_model.prim_paths
+                ),
+                "Expected prototype creation to remain available for an instance-local schema",
+            )
+            self.assertFalse(particle_frame.widget.visible)
+
+            # Create the supported mesh emitter and display its canonical prototype path.
+            await self.__scroll_particle_control_into_view(widget, mesh_button)
+            await mesh_button.click()
+            await ui_test.human_delay()
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [prototype.GetPath()]
+                ),
+                "Expected the newly created prototype emitter to finish refreshing",
+            )
+            self.assertFalse(create_frame.widget.visible)
+            self.assertTrue(prototype.HasAPI(PARTICLE_SCHEMA_NAME))
+
+            # Edit the displayed prototype field while preserving the instance's own API and value opinions.
+            await self.__edit_particle_gravity(window, widget, prototype, 12.5)
+            self.assertEqual(instance.GetAttribute(_PARTICLE_GRAVITY_ATTRIBUTE).Get(), 3.0)
+            self.assertEqual(session_layer.GetPrimAtPath(instance.GetPath()).GetInfo("apiSchemas"), instance_schemas)
+        finally:
+            stage.SetEditTarget(edit_target)
+            await self.__destroy(window, widget)
+
+    async def test_select_referenced_asset_material_creates_and_edits_canonical_emitter(self):
+        """Author a referenced asset's emitter on its canonical material through mesh and material selection."""
+        # Build a real asset whose internal material binding is remapped by each reference namespace.
+        asset_path = Path(self.temp_dir.name) / "particle_material_asset.usda"
+        asset_stage = Usd.Stage.CreateNew(str(asset_path))
+        asset = UsdGeom.Xform.Define(asset_stage, "/Asset")
+        asset_stage.SetDefaultPrim(asset.GetPrim())
+        asset_mesh = UsdGeom.Mesh.Define(asset_stage, "/Asset/mesh")
+        asset_mesh.CreatePointsAttr([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)])
+        asset_mesh.CreateFaceVertexCountsAttr([3])
+        asset_mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        asset_mesh.CreateExtentAttr([(0.0, 0.0, 0.0), (1.0, 1.0, 0.0)])
+        asset_material = UsdShade.Material.Define(asset_stage, "/Asset/Looks/Material")
+        UsdShade.MaterialBindingAPI.Apply(asset_mesh.GetPrim()).Bind(asset_material)
+        asset_stage.GetRootLayer().Save()
+
+        window, widget = await self.__setup_particle_workflow_widget("Referenced Asset Material Emitter")
+        stage = omni.usd.get_context("").get_stage()
+        edit_target = stage.GetEditTarget()
+        session_layer = stage.GetSessionLayer()
+        stage.SetEditTarget(session_layer)
+        try:
+            prototype = UsdGeom.Xform.Define(stage, "/RootNode/meshes/mesh_DDDDDDDDDDDDDDDD").GetPrim()
+            prototype.GetReferences().AddReference(str(asset_path), "/Asset")
+            instance = UsdGeom.Xform.Define(stage, "/RootNode/instances/inst_DDDDDDDDDDDDDDDD_0").GetPrim()
+            instance.GetReferences().AddInternalReference(prototype.GetPath())
+            mesh_path = instance.GetPath().AppendChild("mesh")
+            instance_material_path = instance.GetPath().AppendPath("Looks/Material")
+            canonical_material = stage.GetPrimAtPath(prototype.GetPath().AppendPath("Looks/Material"))
+            bound_material, _ = UsdShade.MaterialBindingAPI(stage.GetPrimAtPath(mesh_path)).ComputeBoundMaterial()
+            self.assertEqual(bound_material.GetPath(), instance_material_path)
+            self.assertFalse(canonical_material.HasAPI(PARTICLE_SCHEMA_NAME))
+
+            # Selecting the instance mesh must expose material creation for its canonical asset material.
+            await self.__set_selection([str(mesh_path)])
+            particle_frame, create_frame, mesh_button = self.__get_particle_widgets(window)
+            material_button = ui_test.find(
+                f"{window.title}//Frame/**/Button[*].identifier=='{_CREATE_MATERIAL_EMITTER_BUTTON}'"
+            )
+            self.assertIsNotNone(material_button)
+            await self.__wait_until(
+                lambda: (
+                    create_frame.widget.visible
+                    and mesh_button.widget.enabled
+                    and material_button.widget.enabled
+                    and not widget._particle_properties_widget.property_model.prim_paths
+                ),
+                "Expected both emitter creation actions for the referenced asset's bound material",
+            )
+
+            # Direct selection of that composed material must keep the same authoring target and disable mesh creation.
+            await self.__set_selection([str(instance_material_path)])
+            await self.__wait_until(
+                lambda: (
+                    create_frame.widget.visible
+                    and not mesh_button.widget.enabled
+                    and material_button.widget.enabled
+                    and not widget._particle_properties_widget.property_model.prim_paths
+                ),
+                "Expected direct instance-material selection to offer canonical material creation only",
+            )
+            await self.__scroll_particle_control_into_view(widget, material_button)
+            await material_button.click()
+            await ui_test.human_delay()
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [canonical_material.GetPath()]
+                ),
+                "Expected the created emitter to display the canonical referenced-asset material",
+            )
+            self.assertTrue(canonical_material.HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertIsNone(session_layer.GetPrimAtPath(instance_material_path))
+
+            # Re-enter through mesh selection and edit the source emitter without adding instance-local material opinions.
+            await self.__set_selection([])
+            await self.__set_selection([str(mesh_path)])
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [canonical_material.GetPath()]
+                ),
+                "Expected instance mesh selection to display the canonical material's existing emitter",
+            )
+            await self.__edit_particle_gravity(window, widget, canonical_material, 12.5)
+            self.assertIsNone(session_layer.GetPrimAtPath(instance_material_path))
+            self.assertFalse(asset_material.GetPrim().HasAPI(PARTICLE_SCHEMA_NAME))
+        finally:
+            stage.SetEditTarget(edit_target)
+            await self.__destroy(window, widget)
+
+    async def test_select_instance_material_override_creates_and_displays_effective_emitter(self):
+        """Create on the instance's bound override instead of its prototype's emitting material."""
+        # Override the material of a real fixture instance while the prototype material already emits.
+        window, widget = await self.__setup_particle_workflow_widget("Instance Material Emitter Override")
+        stage = omni.usd.get_context("").get_stage()
+        edit_target = stage.GetEditTarget()
+        stage.SetEditTarget(stage.GetSessionLayer())
+        try:
+            instance = stage.GetPrimAtPath(self.NON_PARTICLE_INSTANCE_MESH_PATH)
+            prototype = stage.GetPrimAtPath(self.NON_PARTICLE_PROTOTYPE_MESH_PATH)
+            original_material = UsdShade.Material(stage.GetPrimAtPath(self.MATERIAL_PATH))
+            self.assertTrue(original_material.GetPrim().ApplyAPI(PARTICLE_SCHEMA_NAME))
+            UsdShade.MaterialBindingAPI.Apply(prototype).Bind(original_material)
+            override = UsdShade.Material.Define(stage, "/RootNode/Looks/mat_CCCCCCCCCCCCCCCC")
+            UsdShade.MaterialBindingAPI.Apply(instance).Bind(override)
+
+            # Selecting the instance must offer creation for its unconfigured effective binding.
+            await self.__set_selection([self.NON_PARTICLE_INSTANCE_MESH_PATH])
+            particle_frame, create_frame, mesh_button = self.__get_particle_widgets(window)
+            material_button = ui_test.find(
+                f"{window.title}//Frame/**/Button[*].identifier=='{_CREATE_MATERIAL_EMITTER_BUTTON}'"
+            )
+            self.assertIsNotNone(material_button)
+            await self.__wait_until(
+                lambda: (
+                    create_frame.widget.visible
+                    and mesh_button.widget.enabled
+                    and material_button.widget.enabled
+                    and not widget._particle_properties_widget.property_model.prim_paths
+                ),
+                "Expected both creation actions for the instance's unconfigured material override",
+            )
+            self.assertFalse(particle_frame.widget.visible)
+
+            # The material action proves its target by creating and displaying the override emitter.
+            await self.__scroll_particle_control_into_view(widget, material_button)
+            await material_button.click()
+            await ui_test.human_delay()
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [override.GetPath()]
+                ),
+                "Expected the created instance material override emitter to be displayed",
+            )
+            self.assertFalse(create_frame.widget.visible)
+            self.assertTrue(override.GetPrim().HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertFalse(prototype.HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertFalse(instance.HasAPI(PARTICLE_SCHEMA_NAME))
+
+            # Re-enter through selection so an existing override emitter follows the pane handoff too.
+            await self.__set_selection([])
+            await self.__set_selection([self.NON_PARTICLE_INSTANCE_MESH_PATH])
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [override.GetPath()]
+                ),
+                "Expected selecting the instance to resolve its existing override emitter",
+            )
+        finally:
+            stage.SetEditTarget(edit_target)
+            await self.__destroy(window, widget)
+
+    async def test_select_explicitly_unbound_instance_offers_mesh_creation_on_prototype(self):
+        """Keep an explicitly unbound instance from reviving the prototype material emitter."""
+        # Block the fixture instance's binding after giving its prototype an emitting material.
+        window, widget = await self.__setup_particle_workflow_widget("Unbound Instance Emitter Creation")
+        stage = omni.usd.get_context("").get_stage()
+        edit_target = stage.GetEditTarget()
+        stage.SetEditTarget(stage.GetSessionLayer())
+        try:
+            instance = stage.GetPrimAtPath(self.NON_PARTICLE_INSTANCE_MESH_PATH)
+            prototype = stage.GetPrimAtPath(self.NON_PARTICLE_PROTOTYPE_MESH_PATH)
+            material = UsdShade.Material(stage.GetPrimAtPath(self.MATERIAL_PATH))
+            self.assertTrue(material.GetPrim().ApplyAPI(PARTICLE_SCHEMA_NAME))
+            UsdShade.MaterialBindingAPI.Apply(prototype).Bind(material)
+            UsdShade.MaterialBindingAPI.Apply(instance.GetParent()).UnbindDirectBinding()
+            UsdShade.MaterialBindingAPI.Apply(instance).UnbindDirectBinding()
+            self.assertFalse(
+                UsdShade.MaterialBindingAPI(instance).ComputeBoundMaterial()[0],
+                "Expected the fixture's instance binding to be explicitly blocked before selection",
+            )
+
+            # Selecting the explicitly unbound instance must offer only mesh creation.
+            await self.__set_selection([self.NON_PARTICLE_INSTANCE_MESH_PATH])
+            particle_frame, create_frame, mesh_button = self.__get_particle_widgets(window)
+            material_button = ui_test.find(
+                f"{window.title}//Frame/**/Button[*].identifier=='{_CREATE_MATERIAL_EMITTER_BUTTON}'"
+            )
+            self.assertIsNotNone(material_button)
+            await self.__wait_until(
+                lambda: (
+                    create_frame.widget.visible
+                    and mesh_button.widget.enabled
+                    and not material_button.widget.enabled
+                    and not widget._particle_properties_widget.property_model.prim_paths
+                ),
+                "Expected only mesh creation for the explicitly unbound instance",
+            )
+            self.assertFalse(particle_frame.widget.visible)
+
+            # Mesh creation must author and display the canonical prototype while the instance stays unbound.
+            await self.__scroll_particle_control_into_view(widget, mesh_button)
+            await mesh_button.click()
+            await ui_test.human_delay()
+            await self.__wait_until(
+                lambda: (
+                    particle_frame.widget.visible
+                    and widget._particle_properties_widget.property_model.prim_paths == [prototype.GetPath()]
+                ),
+                "Expected the created prototype mesh emitter to be displayed",
+            )
+            self.assertTrue(prototype.HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertFalse(UsdShade.MaterialBindingAPI(instance).ComputeBoundMaterial()[0])
+        finally:
+            stage.SetEditTarget(edit_target)
+            await self.__destroy(window, widget)
 
     async def test_particle_create_state_visible_for_valid_non_particle_target(self):
         # Arrange

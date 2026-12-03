@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.1.2]
+### Fixed
+- Preserved the current selection when creating or removing a particle system through a row action.
+
 ## [4.1.1]
 ### Changed
 - Updated the Asset Modifiers E2E test: Revert puts the source reference back on its owner prim and leaves no child prim.

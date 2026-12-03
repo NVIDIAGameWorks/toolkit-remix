@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.8.0]
+### Added
+- Added separate mesh and material emitter creation actions with grouped undo and binding-aware selection using supported authoring targets.
+
 ## [1.7.6]
 ### Changed
 

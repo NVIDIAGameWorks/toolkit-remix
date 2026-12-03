@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Windows Codex canary failures and concurrent review fetches, and automated setup repairs that do not require installation, login, or a new model choice.
 - Fixed Asset Modifiers feedback: job graph deletion is faster on large projects and keeps only the outputs that open stages use, Revert of a Replace puts the source reference back on its owner prim at its original position, the notification of a skipped or failed job gives its reason, and the selection of a nested replacement prim keeps its full instance path.
 - REMIX-6340: Kept Layers action icons accessible when narrowing the Editor panel while layer names scroll independently.
+- Fixed material particle emitter selection, added separate mesh and material creation actions with supported authoring targets, preserved mesh selection for Stage Manager particle actions, and prevented expired color editors from blocking Properties refresh after stage changes.
 
 ### Removed
 

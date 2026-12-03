@@ -15,8 +15,9 @@
 * limitations under the License.
 """
 
-from .unit import (
-    TestCameraAuthority,
+from .unit.test_camera import TestCameraAuthority
+from .unit.test_particle_utils import TestParticleUtils
+from .unit.test_prim_utils import (
     TestFindPrimWithReferences,
     TestGetChildrenPrims,
     TestGetPrototype,
@@ -25,8 +26,8 @@ from .unit import (
     TestIsEmptyMeshPrim,
     TestIsGhostPrim,
     TestTransferableSpecs,
-    TestUserUtils,
 )
+from .unit.test_user_utils import TestUserUtils
 
 __all__ = [
     "TestCameraAuthority",
@@ -37,6 +38,7 @@ __all__ = [
     "TestHasReplacementRefEdits",
     "TestIsEmptyMeshPrim",
     "TestIsGhostPrim",
+    "TestParticleUtils",
     "TestTransferableSpecs",
     "TestUserUtils",
 ]

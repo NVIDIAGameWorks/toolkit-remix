@@ -50,13 +50,14 @@ class StageManagerStateWidgetPlugin(_StageManagerUSDWidgetPlugin, abc.ABC):
         enabled: bool = True,
         identifier: str = "",
         height: ui.Length | None = None,
+        select_on_left_click: bool = True,
     ) -> ui.Image:
         """Create an action image with shared row-selection gesture handling.
 
         An enabled image with a release callback owns mouse events and forwards every press through the existing row
-        interaction. Left and right presses validate the row selection, and the tree delegate opens its context menu
-        for right presses. Other buttons are forwarded without selection validation. The release callback is forwarded
-        unchanged.
+        interaction. Right presses validate the row selection and open the tree delegate's context menu. Left presses
+        validate selection unless the caller preserves it for a row-specific action. Other buttons are forwarded without
+        selection validation. The release callback is forwarded unchanged.
 
         Args:
             model: Stage Manager model used for press-time selection validation.
@@ -67,6 +68,7 @@ class StageManagerStateWidgetPlugin(_StageManagerUSDWidgetPlugin, abc.ABC):
             enabled: Whether the image can own and execute its action.
             identifier: Optional stable identifier for UI automation.
             height: Optional image height; defaults to the standard icon size.
+            select_on_left_click: Whether a left press validates and updates the row selection before its action.
 
         Returns:
             The constructed action image.
@@ -82,7 +84,11 @@ class StageManagerStateWidgetPlugin(_StageManagerUSDWidgetPlugin, abc.ABC):
             identifier=identifier,
             opaque_for_mouse_events=actionable,
             mouse_pressed_fn=(
-                (lambda _x, _y, button, _modifiers: self._item_clicked(button, button in (0, 1), model, item))
+                (
+                    lambda _x, _y, button, _modifiers: self._item_clicked(
+                        button, button == 1 or (button == 0 and select_on_left_click), model, item
+                    )
+                )
                 if actionable
                 else None
             ),

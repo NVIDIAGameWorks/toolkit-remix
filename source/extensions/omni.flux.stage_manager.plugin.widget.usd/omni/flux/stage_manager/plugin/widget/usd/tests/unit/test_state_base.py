@@ -68,12 +68,14 @@ class TestStageManagerStateWidgetPlugin(omni.kit.test.AsyncTestCase):
         self.assertTrue(callable(image_kwargs["mouse_pressed_fn"]))
         self.assertIs(image_kwargs["mouse_released_fn"], release_callback)
 
-    async def test_make_action_image_press_forwards_all_buttons_and_validates_left_and_right(self):
-        """Verify all presses are forwarded while left and right validate selection."""
-        for title, button, should_validate_selection in (
-            ("left_button", 0, True),
-            ("right_button", 1, True),
-            ("middle_button", 2, False),
+    async def test_make_action_image_press_respects_button_selection_policy(self):
+        """Keep right and middle press behavior when an action preserves left-click selection."""
+        for title, button, should_validate_selection, options in (
+            ("left_button", 0, True, {}),
+            ("right_button", 1, True, {}),
+            ("middle_button", 2, False, {}),
+            ("selection_preserving_right_button", 1, True, {"select_on_left_click": False}),
+            ("selection_preserving_middle_button", 2, False, {"select_on_left_click": False}),
         ):
             with self.subTest(title=title):
                 # Arrange
@@ -91,6 +93,7 @@ class TestStageManagerStateWidgetPlugin(omni.kit.test.AsyncTestCase):
                         name="Action",
                         tooltip="Action tooltip",
                         mouse_released_fn=release_callback,
+                        **options,
                     )
                     mouse_pressed_fn = mock_image.call_args.kwargs["mouse_pressed_fn"]
 
