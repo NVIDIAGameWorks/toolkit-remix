@@ -81,6 +81,9 @@ gestures preserve redo history. Cancelling, replacing items, or destroying an it
 authored state without a final write. Item teardown calls each value model's `destroy()` hook to cancel its preview.
 Multi-selection and vector editing retain their existing value and targeting semantics.
 
+Raw value reads return no value once their cached stage becomes invalid, allowing cancellation to release color rows
+after the owning stage closes and refresh the next stage's property controls.
+
 Restoration attempts every reserved property, reports failures, and retains only unsuccessful reservations. While
 restoration remains unresolved, new edits and repeated release attempts raise an error before changing cached values
 or opening an undo group. Explicit cancellation or destruction retries the remaining reservations; successful recovery

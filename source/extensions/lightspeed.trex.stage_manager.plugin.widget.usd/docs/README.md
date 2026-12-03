@@ -49,7 +49,9 @@ preparation or submission failures through Toolkit notifications, and its menu o
 Row actions use the shared [row action targets](../../../../docs_dev/patterns/stage-manager.md#row-action-targets)
 helper. Nickname, particle-system, and skeleton-remapping controls target only their clicked row; viewport focus
 restricts targets to Imageable prims. Existing row gestures, restore reselection, and category-completion reselection
-remain action-specific behavior.
+remain action-specific behavior. Particle-system row actions preserve the current selection on left click while creating
+or removing the system on the clicked row, so a selected mesh stays available for subsequent emitter creation in the
+Properties pane. Right click retains normal row selection and context-menu behavior.
 
 ### Delete And Restore
 

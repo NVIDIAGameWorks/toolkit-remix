@@ -25,6 +25,7 @@ import omni.ui as ui
 import omni.usd as usd
 from carb.input import KEYBOARD_MODIFIER_FLAG_CONTROL, KeyboardInput
 from carb.settings import get_settings
+from lightspeed.common.constants import PARTICLE_SCHEMA_NAME
 from lightspeed.common.constants import LayoutFiles as _LayoutFiles
 from lightspeed.common.constants import WindowNames as _WindowNames
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
@@ -107,12 +108,18 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
         self.addCleanup(context_manager.set_current_context, previous_context)
         context_manager.set_current_context(Contexts.STAGE_CRAFT)
         await open_stage(_get_test_data("usd/project_example/combined.usda"))
-        load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        layout_task = load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        self.assertIsNotNone(layout_task)
+        await layout_task
         await ui_test.human_delay(10)
 
-        stage_manager_window = ui.Workspace.get_window(_WindowNames.STAGE_MANAGER)
-        self.assertIsNotNone(stage_manager_window)
-        self.assertTrue(stage_manager_window.visible)
+        for _ in range(120):
+            stage_manager_window = ui.Workspace.get_window(_WindowNames.STAGE_MANAGER)
+            if stage_manager_window is not None and stage_manager_window.visible:
+                break
+            await ui_test.human_delay(1)
+        else:
+            self.fail("Expected the Stage Manager window after the Stage Craft layout completed")
         await ui_test.human_delay(20)
 
     async def tearDown(self):
@@ -586,6 +593,156 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
             await self._wait_for_stage_manager_model_selection_paths(interaction, [], settle_frames=5)
             self.assertEqual([parent_path], usd_context.get_selection().get_selected_prim_paths())
             self.assertTrue(related_items)
+
+    async def test_remove_bound_material_emitter_preserves_mesh_selection_and_creation_actions(self):
+        """Keep mesh selection and both creation actions after a Materials-tab emitter removal."""
+        mesh_path = "/RootNode/meshes/mesh_0AB745B8BEE1F16B/mesh"
+        material_path = "/RootNode/Looks/mat_BC868CE5A075ABB1"
+        context = usd.get_context("")
+        stage = context.get_stage()
+        session_layer = stage.GetSessionLayer()
+        session_before = session_layer.ExportToString()
+        edit_target = stage.GetEditTarget()
+        stage.SetEditTarget(session_layer)
+        section_states = []
+
+        async def wait_for_state(condition, failure_message):
+            """Wait for the observed stage or UI state without changing selection."""
+            for _ in range(120):
+                if condition():
+                    return
+                await ui_test.human_delay(1)
+            self.fail(failure_message)
+
+        async def scroll_to_control(control):
+            """Keep the actual Properties control inside its owning scroll frame before clicking."""
+            scroll_frame = pane._root_scrolling_frame
+            control.widget.scroll_here_y(0.5)
+            for _ in range(2):
+                positions = []
+                for _ in range(60):
+                    await ui_test.human_delay(1)
+                    positions.append(control.center)
+                    if len(positions) >= 3 and positions[-1] == positions[-2] == positions[-3]:
+                        break
+                else:
+                    self.fail("Expected the Properties control to stop moving")
+                frame_top = scroll_frame.screen_position_y
+                frame_bottom = frame_top + scroll_frame.computed_height
+                if frame_top <= control.center.y <= frame_bottom:
+                    return
+                scroll_frame.scroll_y += control.center.y - (frame_top + frame_bottom) / 2
+            self.fail("Expected the Properties control to be inside the visible pane")
+
+        async def set_section_collapsed(header_text, section, collapsed):
+            """Apply one Properties section state through its real header control."""
+            if section.root.collapsed == collapsed:
+                return
+            header = ui_test.find(f"{_WindowNames.PROPERTIES.value}//Frame/**/Label[*].text=='{header_text}'")
+            self.assertIsNotNone(header)
+            await scroll_to_control(header)
+            await header.click()
+            await ui_test.human_delay()
+            await wait_for_state(
+                lambda: section.root.collapsed == collapsed,
+                f"Expected the {header_text} section to have collapsed={collapsed}",
+            )
+
+        try:
+            # Keep the real Properties pane open and unpinned while choosing a captured mesh row.
+            ui.Workspace.show_window(_WindowNames.PROPERTIES.value, True)
+            await wait_for_state(lambda: self._get_properties_pane() is not None, "Expected the live Properties pane")
+            pane = self._get_properties_pane()
+            self.assertFalse(pane._particle_properties_collapsable_frame.pinned)
+            sections = (
+                ("LAYERS", pane._layer_collapsable_frame),
+                ("OBJECT PROPERTIES", pane._mesh_properties_collapsable_frame),
+                ("MATERIAL PROPERTIES", pane._material_properties_collapsable_frame),
+                ("PARTICLE PROPERTIES", pane._particle_properties_collapsable_frame),
+            )
+            section_states = [(header_text, section, section.root.collapsed) for header_text, section in sections]
+            for header_text, section in sections:
+                await set_section_collapsed(header_text, section, header_text != "PARTICLE PROPERTIES")
+
+            interaction = await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
+            mesh_row = await self._input_stage_manager_search(mesh_path, mesh_path)
+            await self._wait_for_stage_manager_selectable_path(interaction, mesh_path)
+            await mesh_row.click()
+            await ui_test.human_delay()
+            await self._wait_for_usd_selection([mesh_path])
+            material = stage.GetPrimAtPath(material_path)
+            self.assertFalse(stage.GetPrimAtPath(mesh_path).HasAPI(PARTICLE_SCHEMA_NAME))
+            self.assertFalse(material.HasAPI(PARTICLE_SCHEMA_NAME))
+
+            # Create the bound material emitter through Properties without selecting its material row.
+            properties_query = f"{_WindowNames.PROPERTIES.value}//Frame/**"
+            create_frame = ui_test.find(f"{properties_query}/Frame[*].identifier=='frame_particle_create'")
+            mesh_button = ui_test.find(f"{properties_query}/Button[*].identifier=='create_mesh_emitter_button'")
+            material_button = ui_test.find(f"{properties_query}/Button[*].identifier=='create_material_emitter_button'")
+            self.assertIsNotNone(create_frame)
+            self.assertIsNotNone(mesh_button)
+            self.assertIsNotNone(material_button)
+            await wait_for_state(
+                lambda: create_frame.widget.visible and mesh_button.widget.enabled and material_button.widget.enabled,
+                "Expected both creation actions for the selected mesh",
+            )
+            await scroll_to_control(material_button)
+            await material_button.click()
+            await ui_test.human_delay()
+            await wait_for_state(
+                lambda: (
+                    material.HasAPI(PARTICLE_SCHEMA_NAME)
+                    and pane._particle_properties_widget.property_model.prim_paths == [material.GetPath()]
+                ),
+                "Expected Properties to create and display the bound material emitter",
+            )
+            self.assertEqual(context.get_selection().get_selected_prim_paths(), [mesh_path])
+
+            # Switch views and click the material row's removal icon without selecting that row first.
+            interaction = await self._select_stage_manager_tab("Materials", "RemixAllMaterialsInteractionPlugin")
+            material_row = await self._input_stage_manager_search("mat_BC868CE5A075ABB1", material_path)
+            await self._wait_for_stage_manager_selectable_path(interaction, material_path)
+            self.assertEqual(context.get_selection().get_selected_prim_paths(), [mesh_path])
+            remove_icons = []
+            for _ in range(120):
+                remove_icons = [
+                    icon
+                    for icon in ui_test.find_all(
+                        f"{_WindowNames.STAGE_MANAGER}//Frame/**/Image[*].name=='DeleteParticle'"
+                    )
+                    if icon.widget.visible
+                    and icon.widget.enabled
+                    and icon.position.y <= material_row.center.y <= icon.position.y + icon.size.y
+                ]
+                if remove_icons:
+                    break
+                await ui_test.human_delay(1)
+            self.assertEqual(len(remove_icons), 1, "Expected the bound material row's Remove Particle System action")
+            await remove_icons[0].click()
+            await ui_test.human_delay()
+
+            # The mesh must stay selected while the unpinned pane restores both actions, before any reselection.
+            for _ in range(120):
+                self.assertEqual(context.get_selection().get_selected_prim_paths(), [mesh_path])
+                if (
+                    not material.HasAPI(PARTICLE_SCHEMA_NAME)
+                    and create_frame.widget.visible
+                    and mesh_button.widget.enabled
+                    and material_button.widget.enabled
+                    and not pane._particle_properties_widget.property_model.prim_paths
+                ):
+                    break
+                await ui_test.human_delay(1)
+            else:
+                self.fail("Expected both emitter creation actions immediately after removing the material emitter")
+            self.assertFalse(pane._particle_properties_collapsable_frame.pinned)
+        finally:
+            try:
+                for header_text, section, collapsed in section_states:
+                    await set_section_collapsed(header_text, section, collapsed)
+            finally:
+                stage.SetEditTarget(edit_target)
+                session_layer.ImportFromString(session_before)
 
     async def test_focus_action_with_multiple_selected_prims_preserves_stage_manager_and_usd_selection(self):
         """Verify a selected row action preserves Stage Manager and USD multiselection."""

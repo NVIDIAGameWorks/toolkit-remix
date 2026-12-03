@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.1.0]
+### Added
+- Added an action-image option to preserve selection on left click while retaining right-click selection and context menus.
+
 ## [3.0.0]
 ### Changed
 - Replaced action-path queries with the shared item query, valid-prim filtering, and optional imageability filtering.

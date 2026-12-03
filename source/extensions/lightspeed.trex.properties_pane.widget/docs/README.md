@@ -28,3 +28,10 @@ Selection changes close floating Curve and Gradient editors even when the pane i
 reopening edits its original targets. Closing or replacing the owning USD stage clears the Object, Material, Particle,
 and Logic pins and property targets, even when the pane is hidden or a section is collapsed. See the
 [shared window](../../omni.flux.property_widget_builder.delegates/docs/README.md#floating-property-editors).
+
+Selecting a mesh with a material particle emitter displays that material's particle properties. The same shared resolver
+chooses supported mesh and material authoring paths for editing, pinning, and definition transfer without requiring the
+Stage Manager Materials tab. Instance selections retain their binding overrides and explicit unbinding while particle
+authoring uses their canonical counterparts.
+It belongs to [lightspeed.trex.utils.common](../../lightspeed.trex.utils.common/docs/README.md#particle-emitter-selection).
+See [lightspeed.trex.properties_pane.particle.widget](../../lightspeed.trex.properties_pane.particle.widget/docs/README.md#emitter-selection-and-creation).

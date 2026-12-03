@@ -934,6 +934,16 @@ class UsdAttributeValueModel(UsdAttributeBase, _ItemValueModel):
 
     # TODO: Remove usages after dealing with Asset path type. Most cases would be better served with get_value().
     def get_attributes_raw_value(self, element_current_idx) -> Any | None:
+        """Read one source attribute while its owning stage remains valid.
+
+        Args:
+            element_current_idx: Index of the source attribute to read.
+
+        Returns:
+            The raw value, or ``None`` when the stage or attribute is unavailable or hidden.
+        """
+        if not self._stage:
+            return None
         prim = self._stage.GetPrimAtPath(self._attribute_paths[element_current_idx].GetPrimPath())
         if prim.IsValid():
             attr = prim.GetAttribute(self._attribute_paths[element_current_idx].name)

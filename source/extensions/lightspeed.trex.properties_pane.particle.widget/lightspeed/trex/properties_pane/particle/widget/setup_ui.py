@@ -27,6 +27,11 @@ import omni.ui as ui
 import omni.usd
 from lightspeed.common.constants import PARTICLE_PRIMVAR_PREFIX, PARTICLE_SCHEMA_NAME
 from lightspeed.trex.schemas.utils import get_schema_prim as _get_schema_prim
+from lightspeed.trex.utils.common.particle_utils import (
+    ParticleCreationTargets,
+    get_particle_creation_targets,
+    resolve_particle_selection,
+)
 from omni.flux.property_widget_builder.model.usd import BuildLayerTransferMenu as _BuildLayerTransferMenu
 from omni.flux.property_widget_builder.model.usd import PropertyGroupExpansionMixin as _PropertyGroupExpansionMixin
 from omni.flux.property_widget_builder.model.usd import USDAttributeItem as _USDAttributeItem
@@ -44,7 +49,6 @@ from omni.flux.property_widget_builder.widget import FieldBuilder as _FieldBuild
 from omni.flux.property_widget_builder.widget import ItemGroup as _ItemGroup
 from omni.flux.utils.common import Event as _Event
 from omni.flux.utils.common import EventSubscription as _EventSubscription
-from omni.flux.utils.common.prims import unique_prim_sequence as _unique_prim_sequence
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from pxr import Sdf, Usd
 
@@ -206,6 +210,10 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
     Shows and allows editing of particle system attributes.
     """
 
+    _CREATE_ROW_HEIGHT = ui.Pixel(24)
+    _CREATE_BUTTON_SPACING = ui.Pixel(8)
+    _DISABLED_MESH_CREATION_TOOLTIP = "Select a mesh without a particle system to create a mesh emitter."
+
     def __init__(
         self,
         context_name: str,
@@ -231,7 +239,6 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
             "_columns_resizable": None,
             "_context": None,
             "_context_name": None,
-            "_create_button": None,
             "_create_frame": None,
             "_lookup_table": None,
             "_paths": None,
@@ -262,6 +269,11 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
 
         self._paths = []
         self._valid_target_paths = []
+        self._unconfigured_target_paths: list[str] = []
+        self._mesh_target_paths: list[str] = []
+        self._material_target_paths: list[str] = []
+        self._create_mesh_button: ui.Button | None = None
+        self._create_material_button: ui.Button | None = None
 
         if not lookup_table:
             lookup_table = _get_particle_lookup_table()
@@ -312,31 +324,47 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
                 self._create_frame = ui.Frame(visible=True, identifier="frame_particle_create")
                 with self._create_frame:
                     with ui.VStack(height=0):
-                        with ui.VStack(height=ui.Pixel(24)):
-                            ui.Spacer()
-                            self._create_button = ui.Button(
-                                "Create a Particle System",
-                                clicked_fn=lambda: self._create_particle_systems(self._valid_target_paths),
-                                tooltip="Select a material prim or mesh prim to create a particle system.",
+                        with ui.HStack(height=self._CREATE_ROW_HEIGHT, spacing=self._CREATE_BUTTON_SPACING):
+                            self._create_mesh_button = ui.Button(
+                                "Create Mesh Emitter",
+                                clicked_fn=self._create_mesh_emitters,
+                                tooltip=self._DISABLED_MESH_CREATION_TOOLTIP,
                                 enabled=False,
-                                identifier="create_particle_system_button",
+                                identifier="create_mesh_emitter_button",
                             )
-                            ui.Spacer()
-                        ui.Spacer(height=ui.Pixel(8))
+                            self._create_material_button = ui.Button(
+                                "Create Material Emitter",
+                                clicked_fn=self._create_material_emitters,
+                                tooltip="Select a material, or a mesh with a bound material, to create a material emitter.",
+                                enabled=False,
+                                identifier="create_material_emitter_button",
+                            )
+                        ui.Spacer(height=self._CREATE_BUTTON_SPACING)
 
-    def _update_create_button_state(self):
-        """Update the create button tooltip and enabled state based on valid_target_paths."""
-        if self._create_button:
-            if self._valid_target_paths:
-                self._create_button.tooltip = "Create a particle system on the selected prim"
-                self._create_button.enabled = True
-            else:
-                self._create_button.tooltip = (
-                    "Select a material prim or mesh prim to create a particle system.\n\n"
-                    "NOTE: Instance prims are also supported but the particle system will be created on the "
-                    "associated mesh prim."
-                )
-                self._create_button.enabled = False
+    def _update_create_button_state(self) -> ParticleCreationTargets:
+        """Update the creation controls and return their freshly resolved authoring targets."""
+        stage = self._context.get_stage()
+        target_paths = [*self._valid_target_paths, *self._unconfigured_target_paths]
+        targets = [stage.GetPrimAtPath(path) for path in target_paths] if stage else []
+        creation_targets = get_particle_creation_targets(targets)
+        self._mesh_target_paths = [str(prim.GetPath()) for prim in creation_targets.meshes]
+        self._material_target_paths = [str(prim.GetPath()) for prim in creation_targets.materials]
+        if self._create_mesh_button is not None:
+            self._create_mesh_button.enabled = bool(self._mesh_target_paths)
+            self._create_mesh_button.tooltip = (
+                "Create a particle system on the selected mesh. Instances use their associated mesh prototype."
+                if self._mesh_target_paths
+                else self._DISABLED_MESH_CREATION_TOOLTIP
+            )
+        if self._create_material_button is not None:
+            self._create_material_button.enabled = bool(self._material_target_paths)
+            self._create_material_button.tooltip = (
+                "Create a particle system on the selected or bound material. "
+                "All meshes using that material can emit particles."
+                if self._material_target_paths
+                else "Select a material without a particle system, or a mesh bound to one, to create a material emitter."
+            )
+        return creation_targets
 
     def refresh(
         self,
@@ -346,7 +374,8 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
         """Refresh the panel for particle prims or create-capable targets.
 
         Args:
-            paths: USD prim paths for selected particle systems to display.
+            paths: Selected emitter paths to resolve to supported mesh and material authoring targets.
+                Selections without a supported emitter offer creation on eligible canonical targets.
             valid_target_paths: USD prim paths that support particle creation
                 when no particle systems are currently selected.
         """
@@ -363,7 +392,8 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
         """Refresh the panel asynchronously after USD selection updates settle.
 
         Args:
-            paths: USD prim paths for selected particle systems to display.
+            paths: Selected emitter paths to resolve to supported mesh and material authoring targets.
+                Selections without a supported emitter offer creation on eligible canonical targets.
             valid_target_paths: USD prim paths that support particle creation
                 when no particle systems are currently selected.
         """
@@ -387,12 +417,13 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
         stage = self._context.get_stage()
         items = []
         valid_paths = []
+        self._unconfigured_target_paths = []
 
         if stage is not None:
-            prims = _unique_prim_sequence(
+            prims, unconfigured = resolve_particle_selection(
                 [stage.GetPrimAtPath(path) for path in self._paths],
-                prototypes_only=True,
             )
+            self._unconfigured_target_paths = [str(prim.GetPath()) for prim in unconfigured]
 
             # Group attributes by name across all selected prims
             attr_added: dict[str, list[tuple[Usd.Prim, Usd.Attribute]]] = {}
@@ -695,12 +726,28 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
 
         return pairs
 
-    def _create_particle_systems(self, prim_paths: list[str]):
+    def _create_mesh_emitters(self) -> None:
+        """Create particle systems on the current selected mesh targets."""
+        targets = self._update_create_button_state()
+        self._create_particle_systems(targets.meshes)
+
+    def _create_material_emitters(self) -> None:
+        """Create particle systems on the current selected or bound materials."""
+        targets = self._update_create_button_state()
+        self._create_particle_systems(targets.materials)
+
+    def _create_particle_systems(self, prims: list[Usd.Prim]) -> None:
+        """Create missing particle systems as one undoable action and display them.
+
+        Args:
+            prims: Freshly resolved, eligible mesh or material prims to receive particle systems.
+        """
+        if not prims:
+            return
         with omni.kit.undo.group():
-            for prim_path in prim_paths:
-                omni.kit.commands.execute(
-                    "CreateParticleSystemCommand", prim=self._context.get_stage().GetPrimAtPath(prim_path)
-                )
+            for prim in prims:
+                omni.kit.commands.execute("CreateParticleSystemCommand", prim=prim)
+        self.refresh(paths=[prim.GetPath() for prim in prims])
 
     @property
     def property_model(self):
@@ -732,4 +779,9 @@ class ParticleSystemPropertyWidget(_PropertyGroupExpansionMixin):
         self.__usd_listener_instance = None
         self.__refresh_done = None
         self._refresh_task = None
+        self._create_mesh_button = None
+        self._create_material_button = None
+        self._mesh_target_paths.clear()
+        self._material_target_paths.clear()
+        self._unconfigured_target_paths.clear()
         _reset_default_attrs(self)

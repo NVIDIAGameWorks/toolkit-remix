@@ -130,6 +130,47 @@ class TestColorField(AsyncTestCase):
         await ui_test.human_delay()
         self.assertEqual(self.color_attribute.Get(), committed)
 
+    async def test_replace_color_row_after_stage_close_displays_and_edits_new_stage(self):
+        """Release an expired color row before displaying and editing its replacement."""
+        # Keep a rendered color row alive while its stage closes, as the Properties pane does between stages.
+        swatch_query = f"{self.window.title}//Frame/**/_ColorSwatch[*].identifier=='color_swatch'"
+        previous_swatch = ui_test.find(swatch_query)
+        self.assertIsNotNone(previous_swatch)
+        await self.context.close_stage_async()
+        self.model.set_items([])
+        self.model.set_prim_paths([])
+        self.usd_listener.remove_model(self.model)
+
+        # Populate the same property widget from the new stage and wait for its replacement control.
+        await self.context.new_stage_async()
+        prim = self.context.get_stage().DefinePrim("/World/ReplacementColor", "Xform")
+        self.color_attribute = prim.CreateAttribute("color", Sdf.ValueTypeNames.Color3f)
+        original = Gf.Vec3f(0.1, 0.3, 0.5)
+        self.color_attribute.Set(original)
+        self.model.set_items([USDAttributeItem("", [self.color_attribute.GetPath()])])
+        self.model.set_prim_paths([prim.GetPath()])
+        self.usd_listener.add_model(self.model)
+        for _ in range(120):
+            swatch = ui_test.find(swatch_query)
+            if swatch and swatch.widget.visible and swatch.widget != previous_swatch.widget:
+                break
+            await get_app().next_update_async()
+        else:
+            self.fail("Expected the replacement stage's color control")
+
+        # Edit the new row through its native picker and verify Undo restores that stage's original color.
+        await self._open_picker()
+        await self._control("red").input("0.8")
+        expected = Gf.Vec3f(0.8, 0.3, 0.5)
+        for _ in range(120):
+            if self.color_attribute.Get() == expected:
+                break
+            await get_app().next_update_async()
+        else:
+            self.fail("Expected the color picker to author the replacement stage")
+        undo()
+        self.assertEqual(self.color_attribute.Get(), original)
+
     async def test_named_selection_commits_pending_color_only_in_owning_context(self):
         """Identical paths in two contexts retain independent selection ownership and command history."""
         context_name = f"{__name__}.named_context"

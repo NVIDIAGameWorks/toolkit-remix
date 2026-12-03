@@ -24,8 +24,10 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import omni.kit.app
 import omni.kit.commands
 import omni.kit.test
+import omni.kit.undo
 from carb.settings import get_settings
 from lightspeed.common import constants
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
@@ -78,6 +80,7 @@ from omni.flux.job_queue.core.handlers import get_apply_executor
 from omni.flux.job_queue.core.models import QueueJob, UsageSnapshot
 from omni.flux.job_queue.core.settings import JobQueueSettings
 from omni.flux.job_queue.widget import get_display_adapter_registry
+from omni.flux.stage_manager.core.schema import StageManagerSchema
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem as _StageManagerTreeItem
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItemProxy as _StageManagerTreeItemProxy
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeModel as _StageManagerTreeModel
@@ -210,6 +213,118 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
     async def __cleanup_directories(self):
         shutil.rmtree(self.remix_dir / constants.REMIX_MODS_FOLDER / self.project_path.parent.stem, ignore_errors=True)
         shutil.rmtree(self.project_path.parent / constants.REMIX_DEPENDENCIES_FOLDER, ignore_errors=True)
+
+    async def test_create_particle_system_row_preserves_mesh_selection_and_supports_undo(self):
+        """Create an emitter on the clicked material without selecting its row."""
+        # Keep a different material's mesh selected while both material action rows are visible.
+        material = UsdShade.Material.Define(self.stage, "/RootNode/Looks/AEmitterMaterial").GetPrim()
+        other_material = UsdShade.Material.Define(self.stage, "/RootNode/Looks/ZSelectedMaterial")
+        mesh = UsdGeom.Mesh.Define(self.stage, "/RootNode/meshes/mesh_0000000000000001/mesh")
+        mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0)])
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(other_material)
+        mesh_path = str(mesh.GetPath())
+        self.context.get_selection().set_selected_prim_paths([mesh_path], False)
+
+        # Build the production interaction so icon presses reach the real delegate and USD selection synchronization.
+        schema = StageManagerSchema(
+            context={"name": "RemixCurrentStageContextPlugin", "context_name": ""},
+            interactions=[
+                {
+                    "name": "RemixAllMaterialsInteractionPlugin",
+                    "columns": [
+                        {
+                            "name": "HorizontalColumnPlugin",
+                            "display_name": "Material",
+                            "widgets": [{"name": "PrimTreeWidgetPlugin"}],
+                        },
+                        {
+                            "name": "HorizontalColumnPlugin",
+                            "display_name": "Particle System",
+                            "widgets": [{"name": "ParticleSystemsActionWidgetPlugin"}],
+                        },
+                    ],
+                }
+            ],
+        )
+        schema.context.setup()
+        interaction = schema.interactions[0]
+        window = ui.Window("TestParticleRowCreation", width=600, height=350)
+
+        async def wait_until(predicate):
+            async def observe_state():
+                while not predicate():
+                    await omni.kit.app.get_app().next_update_async()
+
+            try:
+                await asyncio.wait_for(observe_state(), timeout=10)
+            except TimeoutError as error:
+                images = ui_test.find_all(f"{window.title}//Frame/**/Image[*]")
+                raise AssertionError(
+                    f"Particle row state did not settle: tree selection={selected_tree_paths()}, "
+                    f"USD selection={self.context.get_selection().get_selected_prim_paths()}, "
+                    f"mesh rows={len(interaction.tree.model.get_items_by_path(mesh_path))}, "
+                    f"images={[(image.widget.name, image.widget.visible) for image in images]}"
+                ) from error
+
+        def selected_tree_paths():
+            return [
+                str(item.original_tree_item.data.GetPath())
+                for item in interaction.tree.model.selection
+                if item.original_tree_item.data
+            ]
+
+        try:
+            interaction.setup(schema.context)
+            with window.frame:
+                interaction.build_ui()
+            interaction.set_active(True)
+            window.focus()
+            await ui_test.human_delay()
+            await wait_until(
+                lambda: (
+                    selected_tree_paths() == [mesh_path]
+                    and len(ui_test.find_all(f"{window.title}//Frame/**/Image[*].name=='Particle'")) >= 2
+                )
+            )
+            self.assertEqual(self.context.get_selection().get_selected_prim_paths(), [mesh_path])
+
+            # Click the first material's create icon, rather than its name or the selected mesh's action.
+            actions = ui_test.find_all(f"{window.title}//Frame/**/Image[*].name=='Particle'")
+            action = min(actions, key=lambda reference: reference.position.y)
+            self.assertEqual(action.widget.tooltip, "Create a Particle System")
+            await action.click()
+            await ui_test.human_delay()
+            await wait_until(
+                lambda: (
+                    material.HasAPI(constants.PARTICLE_SCHEMA_NAME)
+                    and selected_tree_paths() == [mesh_path]
+                    and ui_test.find(f"{window.title}//Frame/**/Image[*].name=='DeleteParticle'") is not None
+                )
+            )
+            self.assertEqual(self.context.get_selection().get_selected_prim_paths(), [mesh_path])
+            self.assertFalse(other_material.GetPrim().HasAPI(constants.PARTICLE_SCHEMA_NAME))
+            self.assertFalse(mesh.GetPrim().HasAPI(constants.PARTICLE_SCHEMA_NAME))
+
+            # Undo the row action and keep the original mesh selected throughout the resulting tree refresh.
+            omni.kit.undo.undo()
+            await wait_until(
+                lambda: (
+                    not material.HasAPI(constants.PARTICLE_SCHEMA_NAME)
+                    and selected_tree_paths() == [mesh_path]
+                    and ui_test.find(f"{window.title}//Frame/**/Image[*].name=='DeleteParticle'") is None
+                )
+            )
+            self.assertEqual(self.context.get_selection().get_selected_prim_paths(), [mesh_path])
+            self.assertFalse(other_material.GetPrim().HasAPI(constants.PARTICLE_SCHEMA_NAME))
+            self.assertFalse(mesh.GetPrim().HasAPI(constants.PARTICLE_SCHEMA_NAME))
+        finally:
+            interaction.set_active(False)
+            interaction.on_hidden()
+            interaction.destroy()
+            schema.context.cleanup()
+            window.destroy()
 
     async def __click_disabled_comfyui_action(self, widget, window, model, item, tooltip: str):
         """Click the disabled AI Tools action and return the layout-open spy.

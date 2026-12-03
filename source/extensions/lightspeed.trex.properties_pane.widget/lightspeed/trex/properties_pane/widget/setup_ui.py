@@ -31,7 +31,6 @@ import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
 from lightspeed.common.constants import GAME_READY_ASSETS_FOLDER as _GAME_READY_ASSETS_FOLDER
 from lightspeed.common.constants import OMNI_GRAPH_NODE_TYPE
-from lightspeed.common.constants import PARTICLE_SCHEMA_NAME as _PARTICLE_SCHEMA_NAME
 from lightspeed.common.constants import PROPERTIES_NAMES_COLUMN_WIDTH as _PROPERTIES_NAMES_COLUMN_WIDTH
 from lightspeed.common.constants import REMIX_CAPTURE_FOLDER as _REMIX_CAPTURE_FOLDER
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
@@ -44,19 +43,16 @@ from lightspeed.trex.properties_pane.mesh.widget import SetupUI as _MeshProperti
 from lightspeed.trex.properties_pane.particle.widget import (
     ParticleSystemPropertyWidget as _ParticleSystemPropertyWidget,
 )
+from lightspeed.trex.utils.common.particle_utils import resolve_particle_selection
 from lightspeed.trex.property_transfer.widget import PropertyTransferWindow as _PropertyTransferWindow
 from lightspeed.trex.replacement.core.shared import Setup as _AssetReplacementCore
 from lightspeed.trex.replacement.core.shared.layers import AssetReplacementLayersCore as _AssetReplacementLayersCore
 from lightspeed.trex.selection_tree.widget import SetupUI as _SelectionTreeWidget
-from lightspeed.trex.utils.common.prim_utils import get_prototype as _get_prototype
 from lightspeed.trex.utils.common.prim_utils import get_transferable_prim_specs as _get_transferable_prim_specs
 from lightspeed.trex.utils.common.prim_utils import get_transferable_property_specs as _get_transferable_property_specs
 from lightspeed.trex.utils.common.prim_utils import (
     get_transferable_reference_specs as _get_transferable_reference_specs,
 )
-from lightspeed.trex.utils.common.prim_utils import is_a_prototype as _is_a_prototype
-from lightspeed.trex.utils.common.prim_utils import is_instance as _is_instance
-from lightspeed.trex.utils.common.prim_utils import is_material_prototype as _is_material_prototype
 from lightspeed.trex.utils.widget import TrexMessageDialog as _TrexMessageDialog
 from lightspeed.trex.utils.widget import WorkspaceWidget as _WorkspaceWidget
 from lightspeed.trex.viewports.shared.widget import get_active_viewport as _get_active_viewport
@@ -73,7 +69,7 @@ from omni.flux.utils.widget.collapsable_frame import (
     PropertyCollapsableFrameAction as _PropertyCollapsableFrameAction,
     PropertyCollapsableFrameWithInfoPopup as _PropertyCollapsableFrameWithInfoPopup,
 )
-from pxr import Sdf, Tf, Usd, UsdGeom
+from pxr import Sdf, Tf, Usd
 
 if TYPE_CHECKING:
     from omni.flux.property_widget_builder.model.usd import (
@@ -751,7 +747,7 @@ class AssetReplacementsPane(_WorkspaceWidget):
         """
         Get a formatted name of the current USD particle selection for the pin label.
         """
-        particle_prims, _ = self._get_particle_selection_prims(prototypes_only=True)
+        particle_prims, _ = self._get_particle_selection_prims()
         particle_count = len(particle_prims)
         if particle_count == 0:
             return "No Particle Systems"
@@ -761,70 +757,21 @@ class AssetReplacementsPane(_WorkspaceWidget):
         )
 
     def _get_particle_selection_prims(
-        self, prototypes_only: bool = False, *, selected_prims: list[Usd.Prim] | None = None
+        self, *, selected_prims: list[Usd.Prim] | None = None
     ) -> tuple[list[Usd.Prim], list[Usd.Prim]]:
-        """Resolve selected prims to particle systems and valid targets.
+        """Resolve selected meshes and materials to their effective particle emitters.
 
         Args:
-            prototypes_only: Whether to normalize selected prims to prototypes first.
-            selected_prims: Selected prims to reuse, or ``None`` to read the current selection.
+            selected_prims: Selection already fetched by the pane, or ``None`` to read it.
 
         Returns:
-            Particle systems and valid targets, each in last-occurrence order.
+            Existing emitter prims and unconfigured creation targets.
         """
-        stage = self._usd_context.get_stage()
-        if not stage:
+        if not self._usd_context.get_stage():
             return [], []
-
         if selected_prims is None:
-            selected_prims = self._get_prims_from_selection(prototypes_only=prototypes_only)
-        elif prototypes_only:
-            selected_prims = _unique_prim_sequence(selected_prims, prototypes_only=True)
-
-        particle_system_prims: list[Usd.Prim] = []
-        valid_target_prims: list[Usd.Prim] = []
-        for prim in selected_prims:
-            normalized_target = self._normalize_particle_selection_target(prim)
-            if normalized_target is None:
-                continue
-
-            normalized_prim = stage.GetPrimAtPath(normalized_target)
-            if normalized_prim.IsValid() and normalized_prim.HasAPI(_PARTICLE_SCHEMA_NAME):
-                particle_system_prims.append(normalized_prim)
-                continue
-            valid_target_prims.append(normalized_prim)
-
-        return _unique_prim_sequence(particle_system_prims), _unique_prim_sequence(valid_target_prims)
-
-    @staticmethod
-    def _normalize_particle_selection_target(prim: Usd.Prim) -> Sdf.Path | None:
-        """Normalize a selected prim to the particle-relevant target path.
-
-        Material prototypes and plain meshes are returned directly. Instance
-        and prototype prims resolve to their mesh prototype path. Unsupported
-        prims, invalid prims, and instances without a valid mesh prototype are
-        rejected.
-
-        Args:
-            prim: Selected prim that may be a mesh, material prototype,
-                mesh prototype, or instance.
-
-        Returns:
-            The normalized mesh or prototype path used by particle selection,
-            or ``None`` when the prim is not a supported particle target.
-        """
-        if not prim or not prim.IsValid():
-            return None
-        if _is_material_prototype(prim):
-            return prim.GetPath()
-        if _is_a_prototype(prim) or _is_instance(prim):
-            prototype = _get_prototype(prim)
-            if prototype and prototype.IsA(UsdGeom.Mesh):
-                return prototype.GetPath()
-            return None
-        if prim.IsA(UsdGeom.Mesh):
-            return prim.GetPath()
-        return None
+            selected_prims = self._get_prims_from_selection()
+        return resolve_particle_selection(selected_prims)
 
     def _get_logic_selection_pin_name(self) -> str:
         """

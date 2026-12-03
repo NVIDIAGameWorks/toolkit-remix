@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.17.10]
+### Fixed
+- Show material particle properties from mesh selections using supported authoring paths shared by editing, pinning, and definition transfer.
+
 ## [1.17.9]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).
