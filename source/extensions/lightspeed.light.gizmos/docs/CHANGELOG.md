@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.4.4]
+### Fixed
+- Kept light icons visible after the viewport is resized.
+
 ## [1.4.3]
 ### Removed
 - Removed screenshot-based light gizmo tests, reference images, and test display overrides.

@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.7]
+### Fixed
+- Kept light manipulators visible after the viewport is resized.
+
 ## [1.3.6]
 ### Fixed
 - Stopped each light model's stage event observer explicitly on destroy and cleared its cached xform prim, instead of relying on the subscription handle being dropped.

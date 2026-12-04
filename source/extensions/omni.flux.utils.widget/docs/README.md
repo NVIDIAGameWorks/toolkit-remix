@@ -4,7 +4,8 @@ Utilities to help to build Flux Widget(s)
 
 ## Responsibilities
 
-- Provides Flux widgets, tree helpers, field controls, resource lookup, and reusable Gradient preview and editor content.
+- Provides Flux widgets, tree helpers, field controls, resource lookup, reusable Gradient preview and editor content, and
+  render-target refreshing for OpenGL scene views.
 
 ## Non-Responsibilities
 
@@ -85,3 +86,15 @@ they return the directory currently being viewed.
 `TreeModelBase.can_item_have_children()` is a capability hook that permits children by default. The
 `TreeItemBase.parent` setter maintains links but does not enforce capability policy. TreeView uses `None` as its root
 sentinel, so branch delegates guard it before reading `has_children`.
+
+## OpenGL Scene Views
+
+`OpenGLSceneViewRefresher` keeps an `omni.kit.scene_view.opengl` scene view drawing after it is resized.
+`omni.kit.widget.opengl` 1.0.9 recreates the scene view's render target once a resize settles, and the view then draws
+nothing until it is redrawn. After each size change, the refresher watches the color render target until it stops
+changing. Whenever the view has a color target that differs from the last one the refresher saw, including a target
+that Kit recreated before the size-change callback ran, the refresher hides a visible view for one frame. A target that
+disappears is recorded without hiding the view. `destroy()` shows a view that is hidden for a refresh before it returns.
+
+Create one refresher per scene view and call `destroy()` before releasing the view. The refresher takes over the scene
+view's computed-content-size callback.

@@ -2,6 +2,12 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.3.0]
+
+### Added
+
+- Added `OpenGLSceneViewRefresher`, which keeps an OpenGL scene view drawing after Kit recreates its render target on resize.
+
 ## [2.2.1]
 
 ### Changed
