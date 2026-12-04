@@ -27,6 +27,7 @@ from carb.eventdispatcher import get_eventdispatcher
 from lightspeed.trex.asset_replacements.core.shared import Setup as _AssetReplacementsCore
 from lightspeed.trex.contexts.setup import Contexts as _TrexContexts
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+from omni.flux.utils.widget.opengl_scene_view import OpenGLSceneViewRefresher
 from omni.kit.scene_view.opengl import ViewportOpenGLSceneView
 from pxr import UsdLux
 
@@ -77,6 +78,7 @@ class LightManipulatorLayer:
         for attr, value in self._default_attr.items():
             setattr(self, attr, value)
         self._setting_subscriptions: list[carb.settings.SubscriptionId] = []
+        self._scene_view_refresher: OpenGLSceneViewRefresher | None = None
 
         self._viewport_api = desc.get("viewport_api")
         self._viewport_layers = desc.get("layer_provider")
@@ -156,6 +158,7 @@ class LightManipulatorLayer:
 
         # Create a default SceneView (it has a default camera-model)
         self._scene_view = ViewportOpenGLSceneView(self._viewport_api, visible=True)
+        self._scene_view_refresher = OpenGLSceneViewRefresher(self._scene_view)
 
         # Register the SceneView with the Viewport to get projection and view updates
         self._viewport_api.add_scene_view(self._scene_view)
@@ -413,6 +416,9 @@ class LightManipulatorLayer:
         for subscription in self._setting_subscriptions:
             settings.unsubscribe_to_change_events(subscription)
         self._setting_subscriptions = []
+        if self._scene_view_refresher:
+            self._scene_view_refresher.destroy()
+            self._scene_view_refresher = None
         if self._scene_view and self._viewport_api:
             # Be a good citizen, and un-register the SceneView from Viewport updates
             self._viewport_api.remove_scene_view(self._scene_view)

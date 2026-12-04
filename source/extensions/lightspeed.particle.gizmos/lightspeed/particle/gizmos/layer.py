@@ -23,6 +23,7 @@ import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
 from lightspeed.common.constants import PARTICLE_SCHEMA_NAME, VIEWPORT_MENU_SHOW_BY_TYPE
 from lightspeed.trex.viewports.manipulators.global_selection import GlobalSelection
+from omni.flux.utils.widget.opengl_scene_view import OpenGLSceneViewRefresher
 from omni.kit.scene_view.opengl import ViewportOpenGLSceneView
 from omni.kit.viewport.menubar.core import CategoryCollectionItem, CategoryStateItem
 from omni.kit.viewport.menubar.display import get_instance as _get_menubar_instance
@@ -43,6 +44,7 @@ class ParticleGizmosLayer:
 
     def __init__(self, desc: dict):
         self._scene_view = None
+        self._scene_view_refresher = None
         self._viewport_api = desc.get("viewport_api")
 
         # Save the UsdContext name (we currently only work with single Context)
@@ -83,6 +85,7 @@ class ParticleGizmosLayer:
 
         # Create a default SceneView (it has a default camera-model)
         self._scene_view = ViewportOpenGLSceneView(self._viewport_api, visible=True)
+        self._scene_view_refresher = OpenGLSceneViewRefresher(self._scene_view)
 
         # Register the SceneView with the Viewport to get projection and view updates
         self._viewport_api.add_scene_view(self._scene_view)
@@ -160,6 +163,9 @@ class ParticleGizmosLayer:
                 manipulator.model.set_gizmo_scale(value)
 
     def destroy(self):
+        if self._scene_view_refresher:
+            self._scene_view_refresher.destroy()
+            self._scene_view_refresher = None
         if self._scene_view and self._viewport_api:
             # Be a good citizen, and un-register the SceneView from Viewport updates
             self._viewport_api.remove_scene_view(self._scene_view)

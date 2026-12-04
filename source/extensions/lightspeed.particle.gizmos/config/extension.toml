@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.0.7"
+version = "1.0.8"
 authors = ["Nicolas Kendall-Bar <nkendallbar@nvidia.com>"]
 title = "Particle System gizmos extension"
 description = "Render particle system gizmos using omni.ui.scene"
@@ -17,6 +17,7 @@ icon = "data/icon.png"
 "lightspeed.trex.viewports.manipulators" = {}
 "lightspeed.trex.schemas" = {}  # required for the particle schema HasAPI check
 "lightspeed.trex.utils.common" = {}
+"omni.flux.utils.widget" = {}
 "omni.kit.scene_view.opengl" = {}
 "omni.kit.viewport.menubar.core" = {}
 "omni.kit.viewport.menubar.display" = {}

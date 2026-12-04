@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.0.8]
+### Fixed
+- Kept particle icons visible after the viewport is resized.
+
 ## [1.0.7]
 ### Removed
 - Removed screenshot-based particle gizmo tests, reference images, and their test configuration.
