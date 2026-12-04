@@ -39,6 +39,7 @@ from lightspeed.trex.contexts.setup import Contexts as _TrexContext
 from lightspeed.trex.viewports.shared.widget import create_instance as _create_viewport_instance
 from lightspeed.trex.viewports.shared.widget import extension as _viewport_extension
 from lightspeed.trex.viewports.shared.widget import setup_ui as _setup_ui
+from lightspeed.trex.viewports.shared.widget import type_visibility as _type_visibility
 from lightspeed.trex.viewports.shared.widget.tools import teleport as _teleport_tool
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.kit import ui_test
@@ -249,7 +250,7 @@ class TestSharedViewportWidget(OmniUiTest):
         skeleton_preference_a = f"{preference_root}/{context_names[0]}/Skeletons"
         mesh_preference_b = f"{preference_root}/{context_names[1]}/Meshes"
         skeleton_preference_b = f"{preference_root}/{context_names[1]}/Skeletons"
-        kinds = ("cameras", "skeletons", "audio", "meshes")
+        kinds = _type_visibility._scene_kinds()
         live_paths = [
             f"/app/viewport/usdcontext-{context}/scene/{kind}/visible" for context in context_names for kind in kinds
         ]

@@ -23,6 +23,7 @@ from urllib.parse import quote as _quote
 
 import carb.settings
 import omni.kit.app
+from omni.kit.viewport.actions.actions import _k_setting_to_prim_type as _kit_stage_visibility_types
 from omni.kit.viewport.actions.actions import toggle_viewport_visibility as _toggle_viewport_visibility
 
 if TYPE_CHECKING:
@@ -30,8 +31,12 @@ if TYPE_CHECKING:
 
 __all__ = ["ContextTypeVisibility"]
 
-_KINDS = ("cameras", "skeletons", "audio", "meshes")
 _PREFERENCE_ROOT = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
+
+
+def _scene_kinds() -> tuple[str, ...]:
+    """Return the scene types that Kit's viewport actions can restore on stage open."""
+    return tuple(key.removeprefix("scene/") for key in _kit_stage_visibility_types if key.startswith("scene/"))
 
 
 def _preference_root(context: str) -> str:
@@ -49,11 +54,12 @@ class ContextTypeVisibility:
         self._settings = carb.settings.get_settings()
         self._live_root = f"/app/viewport/usdcontext-{context_name}/scene"
         self._preference_root = _preference_root(context_name)
+        self._kinds = _scene_kinds()
         self._viewport_ids: set[str] = set()
         self._restoring = False
         self._restored = False
         self._subscriptions = []
-        for kind in _KINDS:
+        for kind in self._kinds:
             live_path = f"{self._live_root}/{kind}/visible"
             saved = self._settings.get(f"{self._preference_root}/{kind.capitalize()}")
             # A stage without a type filter keeps its authored visibility.
@@ -65,7 +71,7 @@ class ContextTypeVisibility:
     def add_viewport(self, viewport_id: str) -> None:
         """Initialize the stock menu checkmarks for a viewport in this context."""
         self._viewport_ids.add(viewport_id)
-        for kind in _KINDS:
+        for kind in self._kinds:
             visible = self._settings.get_as_bool(f"{self._live_root}/{kind}/visible")
             self._settings.set(f"/persistent/app/viewport/{viewport_id}/scene/{kind}/visible", visible)
 
@@ -80,7 +86,7 @@ class ContextTypeVisibility:
 
         hidden_kinds = [
             kind
-            for kind in _KINDS
+            for kind in self._kinds
             if self._settings.get(f"{self._preference_root}/{kind.capitalize()}") is False
             and not self._settings.get_as_bool(f"{self._live_root}/{kind}/visible")
         ]

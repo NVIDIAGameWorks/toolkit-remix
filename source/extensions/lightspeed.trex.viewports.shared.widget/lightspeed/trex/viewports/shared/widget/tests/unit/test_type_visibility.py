@@ -20,10 +20,30 @@ from unittest.mock import MagicMock, call, patch
 import carb.settings
 import omni.kit.test
 from lightspeed.trex.viewports.shared.widget import type_visibility as _type_visibility
+from omni.kit.viewport.actions.actions import _k_setting_to_prim_type as _kit_stage_visibility_types
 
 
 class TestContextTypeVisibility(omni.kit.test.AsyncTestCase):
     """Verify saved preference routing independently of the viewport UI."""
+
+    async def test_bind_without_preferences_uses_kit_scene_types(self):
+        """Bind a Kit scene type even when the user has no saved choice for it."""
+        # Arrange
+        settings = MagicMock()
+        settings.get.return_value = None
+        with (
+            patch.dict(_kit_stage_visibility_types, {"scene/volumes": {"Volume"}}, clear=True),
+            patch.object(_type_visibility.carb.settings, "get_settings", return_value=settings),
+            patch.object(_type_visibility.omni.kit.app, "SettingChangeSubscription") as subscribe,
+        ):
+            # Act
+            visibility = _type_visibility.ContextTypeVisibility("ingestcraft")
+        self.addCleanup(visibility.destroy)
+
+        # Assert
+        live_path = "/app/viewport/usdcontext-ingestcraft/scene/volumes/visible"
+        settings.set_default.assert_called_once_with(live_path, True)
+        self.assertEqual(subscribe.call_args.args[0], live_path)
 
     async def test_preference_root_with_named_context_preserves_legacy_paths(self):
         """Keep saved choices separate while preserving the existing StageCraft and IngestCraft keys."""

@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.9.1"
+version = "1.10.0"
 authors =["Damien Bataille <dbataille@nvidia.com>"]
 title = "NVIDIA RTX Remix Viewports implementation"
 description = "Viewports implementation for NVIDIA RTX Remix App"
@@ -67,6 +67,7 @@ name = "lightspeed.trex.viewports.shared.widget"
 [[test]]
 dependencies = [
     "lightspeed.trex.tests.dependencies",
+    "lightspeed.trex.viewports.stagecraft.bundle",
 ]
 
 args = [
@@ -77,8 +78,6 @@ args = [
     "--/exts/omni.kit.viewport.window/startup/disableWindowOnLoad=true",
     "--/exts/omni.kit.viewport.window/startup/showOnLaunch=false",
     "--/exts/omni.kit.viewport.window/windowMenu/entryCount=0",
-    # Match the viewport bundles so the tests exercise the stock Skeletons row.
-    "--/exts/omni.kit.viewport.menubar.display/showByType/exclude_list/0=Lights",
     "--/exts/lightspeed/trex/viewports/shared/widget/registerOpenGLSceneLayers=false",
 ]
 

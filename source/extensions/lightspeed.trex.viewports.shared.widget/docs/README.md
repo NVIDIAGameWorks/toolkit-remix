@@ -14,9 +14,8 @@ camera-mutating action is canceled and a warning explains that the capture game 
 - Consume context-bound frame requests, route them to the matching viewport instance, and answer whether it framed.
 - Host the viewport/Properties pane splitter and keep the Properties pane at least 240 pixels wide.
 - Coordinate viewport layers, tools, statistics, activation, and renderer startup behavior.
+- Remember Kit's Show By Type choices separately for each USD context.
 - Retry viewport initialization once and report terminal startup failures through an Exit-only dialog.
-- Remember Show By Type choices for Cameras, Skeletons, Audio, and Meshes separately for each USD context.
-- Retry supported viewport initialization once and report terminal startup failures through an Exit-only dialog.
 - Protect capture game-camera source data while still allowing mutating camera workflows through perspective copies.
 
 ## Non-Responsibilities
@@ -36,7 +35,6 @@ camera-mutating action is canceled and a warning explains that the capture game 
   accepted activation request. The core support helper grants a fresh polling budget only when a reused in-flight
   check times out; a fresh check timing out or a definitive native error terminates
   initialization.
-  opening and starts a fresh attempt once the new stage opens.
 - The extension owns one `ContextTypeVisibility` binding per USD context. It preserves authored visibility when a
   context has no saved type filter, saves changes from Kit once per context, and updates the stock menu checkmarks
   for each attached viewport. Kit applies saved filters as stages open in the same context.
