@@ -13,8 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [1.8.9]
 ## [1.9.0]
 ### Fixed
-- Kept native Show By Type checkmarks in sync with viewport visibility and restored each USD context's choices after restart.
-- Kept preferences for the unnamed USD context separate from those for a context named `default`.
+- Fixed Show By Type checkmarks, preserved authored visibility on first use, and restored saved choices per USD context.
 
 ## [1.8.8]
 ### Changed

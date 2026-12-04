@@ -46,12 +46,14 @@ from .tools.layer import ViewportToolsLayer
 from .tools.teleport import create_button_instance as _create_teleporter_toolbar_button_group
 from .tools.teleport import delete_button_instance as _delete_teleporter_toolbar_button_group
 from .tools.teleport import teleporter_factory as _teleporter_factory
+from .type_visibility import ContextTypeVisibility as _ContextTypeVisibility
 from .workspace import MainViewportWindow as _MainViewportWindow
 
 if TYPE_CHECKING:
     from omni.kit.widget.viewport.api import ViewportAPI as _ViewportAPI
 
 _VIEWPORT_MANAGER_INSTANCE: dict[str, _ViewportSetupUI] = {}
+_VISIBILITY_BY_CONTEXT: dict[str, _ContextTypeVisibility] = {}
 _REGISTER_OPENGL_SCENE_LAYERS_SETTING = "exts/lightspeed/trex/viewports/shared/widget/registerOpenGLSceneLayers"
 
 
@@ -85,11 +87,15 @@ def get_active_viewport() -> _ViewportSetupUI | None:
 
 
 def create_instance(context_name: str, *, reuse_existing: bool = True) -> _ViewportSetupUI:
+    """Build or reuse a viewport with its USD context's visibility binding."""
     viewport = get_instance(context_name)
     if reuse_existing and viewport is not None:
         return viewport
 
-    viewport = _ViewportSetupUI(context_name)
+    visibility = _VISIBILITY_BY_CONTEXT.get(context_name)
+    if visibility is None:
+        visibility = _VISIBILITY_BY_CONTEXT[context_name] = _ContextTypeVisibility(context_name)
+    viewport = _ViewportSetupUI(context_name, visibility)
     _VIEWPORT_MANAGER_INSTANCE[context_name] = viewport
     return viewport
 
@@ -206,6 +212,7 @@ class TrexViewportSharedExtension(omni.ext.IExt):
         return viewport.frame_viewport_selection(paths)
 
     def on_shutdown(self):
+        """Release the workspace window, viewport tools, and context visibility bindings."""
         carb.log_info("[lightspeed.trex.viewports.shared.widget] Shutdown")
         if self.__registered:
             self.__unregister_scenes(self.__registered)
@@ -217,3 +224,6 @@ class TrexViewportSharedExtension(omni.ext.IExt):
             self._workspace_window.cleanup()
             omni.ui.Workspace.set_show_window_fn(self._workspace_window.title, lambda *_: None)
             self._workspace_window = None
+        for visibility in _VISIBILITY_BY_CONTEXT.values():
+            visibility.destroy()
+        _VISIBILITY_BY_CONTEXT.clear()

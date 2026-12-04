@@ -20,8 +20,10 @@ from .unit.test_delegate import TestViewportEventDelegate
 from .unit.test_layers import TestViewportLayersFactorySkip
 from .unit.test_setup_ui import TestSetupUI, TestSetupUIGameCameraBoundary
 from .unit.test_stats import TestViewportStatisticFading
+from .unit.test_type_visibility import TestContextTypeVisibility
 
 __all__ = [
+    "TestContextTypeVisibility",
     "TestSetupUI",
     "TestSetupUIGameCameraBoundary",
     "TestSharedViewportWidget",

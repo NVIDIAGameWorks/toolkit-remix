@@ -91,12 +91,14 @@ class TestSharedViewportWidget(OmniUiTest):
             usd_context = omni.usd.create_context(usd_context_name)
         return usd_context
 
-    async def __setup_widget(self, width=WINDOW_WIDTH, height=WINDOW_HEIGHT) -> (ui.Window, list["_ViewportSetupUI"]):
+    async def __setup_widget(
+        self, width=WINDOW_WIDTH, height=WINDOW_HEIGHT, context_names=(_CONTEXT_NAME, _CONTEXT_2_NAME)
+    ) -> (ui.Window, list["_ViewportSetupUI"]):
         window = ui.Window("TestSharedViewportUI", width=width, height=height)
         with window.frame:
             with omni.ui.HStack():
-                widget1 = _create_viewport_instance(_CONTEXT_NAME)
-                widget2 = _create_viewport_instance(_CONTEXT_2_NAME)
+                widget1 = _create_viewport_instance(context_names[0])
+                widget2 = _create_viewport_instance(context_names[1])
 
         widget1.show(True)
         widget2.show(True)
@@ -239,15 +241,16 @@ class TestSharedViewportWidget(OmniUiTest):
         mesh_path = "/Root/Toto"
         skeleton_path = "/Skeleton"
         stage_path = _get_test_data("usd/project_example/ingested_assets/source/cube.usda")
-        context_a, context_b = [omni.usd.get_context(name) for name in (_CONTEXT_NAME, _CONTEXT_2_NAME)]
+        context_names = ("TestShowByTypeA", "TestShowByTypeB")
+        context_a, context_b = [self.__ensure_context(name) for name in context_names]
         preference_root = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
-        mesh_preference_a = f"{preference_root}/{_CONTEXT_NAME}/Meshes"
-        skeleton_preference_a = f"{preference_root}/{_CONTEXT_NAME}/Skeletons"
-        mesh_preference_b = f"{preference_root}/{_CONTEXT_2_NAME}/Meshes"
-        skeleton_preference_b = f"{preference_root}/{_CONTEXT_2_NAME}/Skeletons"
+        mesh_preference_a = f"{preference_root}/{context_names[0]}/Meshes"
+        skeleton_preference_a = f"{preference_root}/{context_names[0]}/Skeletons"
+        mesh_preference_b = f"{preference_root}/{context_names[1]}/Meshes"
+        skeleton_preference_b = f"{preference_root}/{context_names[1]}/Skeletons"
         live_paths = [
             f"/app/viewport/usdcontext-{context}/scene/{kind}/visible"
-            for context in (_CONTEXT_NAME, _CONTEXT_2_NAME)
+            for context in context_names
             for kind in ("meshes", "skeletons")
         ]
         previous_settings = {
@@ -264,29 +267,32 @@ class TestSharedViewportWidget(OmniUiTest):
         def visibility(context, path=mesh_path):
             return UsdGeom.Imageable.Get(context.get_stage(), path).ComputeVisibility()
 
-        # Both contexts start with a visible mesh. Add an isolated skeleton to the first stage.
-        success, error = await context_a.open_stage_async(stage_path)
-        self.assertTrue(success, error)
-        stage = context_a.get_stage()
-        with Usd.EditContext(stage, stage.GetSessionLayer()):
-            UsdSkel.Skeleton.Define(stage, skeleton_path)
-        del stage
-        self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
         window = None
         try:
-            # Start the second viewport with saved hidden meshes and no live visibility settings.
+            # Both contexts start with a visible mesh. Add an authored-visible skeleton to the first stage.
+            for context in (context_a, context_b):
+                success, error = await context.open_stage_async(stage_path)
+                self.assertTrue(success, error)
+            stage = context_a.get_stage()
+            with Usd.EditContext(stage, stage.GetSessionLayer()):
+                UsdSkel.Skeleton.Define(stage, skeleton_path).CreateVisibilityAttr(UsdGeom.Tokens.inherited)
+            del stage
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
+
+            # Start with no live visibility and no saved Skeletons choice for the first viewport.
             settings.set(mesh_preference_a, True)
-            settings.set(skeleton_preference_a, False)
+            settings.destroy_item(skeleton_preference_a)
             settings.set(mesh_preference_b, False)
             settings.set(skeleton_preference_b, False)
             for path in live_paths:
                 settings.destroy_item(path)
-            window, widgets = await self.__setup_widget()
+            window, widgets = await self.__setup_widget(context_names=context_names)
             self.assertEqual(visibility(context_a), UsdGeom.Tokens.inherited)
-            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.invisible)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.inherited)
+            self.assertIsNone(settings.get(skeleton_preference_a))
             self.assertEqual(visibility(context_b), UsdGeom.Tokens.invisible)
 
-            # Open Show By Type in the first viewport. Meshes starts checked, Skeletons unchecked.
+            # Open Show By Type in the first viewport. Meshes and Skeletons both start checked.
             displays = ui_test.find_all(f"{window.title}//Frame/**/Menu[*].text=='Display'")
             self.assertEqual(len(displays), 2)
             show_by_type = await self.__open_show_by_type(displays[0])
@@ -301,7 +307,7 @@ class TestSharedViewportWidget(OmniUiTest):
             self.assertIsNotNone(meshes)
             self.assertIsNotNone(skeletons)
             self.assertTrue(meshes.widget.delegate.selected)
-            self.assertFalse(skeletons.widget.delegate.selected)
+            self.assertTrue(skeletons.widget.delegate.selected)
 
             # The first click hides meshes and updates both the menu and saved preference.
             await meshes.click()
@@ -310,17 +316,12 @@ class TestSharedViewportWidget(OmniUiTest):
             self.assertIs(settings.get(mesh_preference_a), False)
             self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
 
-            # One click also shows the skeleton and saves its checked state.
+            # One click also hides the initially visible skeleton and saves the unchecked state.
             await skeletons.click()
             await ui_test.human_delay()
-            self.assertTrue(skeletons.widget.delegate.selected)
-            self.assertIs(settings.get(skeleton_preference_a), True)
-            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.inherited)
-
-            # Reopen the first stage while its viewport is active. Its meshes remain hidden.
-            success, error = await context_a.open_stage_async(stage_path)
-            self.assertTrue(success, error)
-            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+            self.assertFalse(skeletons.widget.delegate.selected)
+            self.assertIs(settings.get(skeleton_preference_a), False)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.invisible)
 
             # Showing meshes in the second viewport leaves the first viewport's meshes hidden.
             show_by_type = await self.__open_show_by_type(displays[1])
@@ -334,9 +335,20 @@ class TestSharedViewportWidget(OmniUiTest):
             self.assertIs(settings.get(mesh_preference_a), False)
             self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
             self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+
+            # Hide the viewport previews, then reopen both stages with opposite Meshes choices saved.
+            for widget in widgets:
+                widget.show(False)
+            for context, expected in ((context_a, UsdGeom.Tokens.invisible), (context_b, UsdGeom.Tokens.inherited)):
+                success, error = await context.open_stage_async(stage_path)
+                self.assertTrue(success, error)
+                self.assertEqual(visibility(context), expected)
         finally:
             if window is not None:
                 await self.__destroy(window, widgets)
+            for context in (context_a, context_b):
+                await context.close_stage_async()
+                omni.usd.release_all_hydra_engines(context)
             for path, value in previous_settings.items():
                 if value is None:
                     settings.destroy_item(path)

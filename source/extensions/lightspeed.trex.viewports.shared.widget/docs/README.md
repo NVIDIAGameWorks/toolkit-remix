@@ -37,9 +37,9 @@ camera-mutating action is canceled and a warning explains that the capture game 
   check times out; a fresh check timing out or a definitive native error terminates
   initialization.
   opening and starts a fresh attempt once the new stage opens.
-  Embedded viewports bypass the stock window's settings setup, so `SetupUI` seeds Kit's live Show By Type settings
-  from saved preferences and mirrors live changes to the stock menu's checkmarks. Skeletons start hidden by default.
-  Cameras, Audio, and Meshes start visible. Kit applies these choices when stages open in the same USD context.
+- The extension owns one `ContextTypeVisibility` binding per USD context. It preserves authored visibility when a
+  context has no saved type filter, saves changes from Kit once per context, and updates the stock menu checkmarks
+  for each attached viewport. Kit applies saved filters as stages open in the same context.
 - `MainViewportWindow` creates its viewport content lazily when the window is shown.
 - `TrexViewportSharedExtension` routes frame requests by USD context before delegating camera-safe framing to `SetupUI`,
   and answers with its result, or None when no viewport shows the context.
