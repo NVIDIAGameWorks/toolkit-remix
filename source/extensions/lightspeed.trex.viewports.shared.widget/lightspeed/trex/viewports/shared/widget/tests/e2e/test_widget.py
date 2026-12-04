@@ -37,6 +37,7 @@ from lightspeed.hydra.remix.core.extern import RemixExtern
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
 from lightspeed.trex.contexts.setup import Contexts as _TrexContext
 from lightspeed.trex.viewports.shared.widget import create_instance as _create_viewport_instance
+from lightspeed.trex.viewports.shared.widget import extension as _viewport_extension
 from lightspeed.trex.viewports.shared.widget import setup_ui as _setup_ui
 from lightspeed.trex.viewports.shared.widget.tools import teleport as _teleport_tool
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
@@ -248,27 +249,23 @@ class TestSharedViewportWidget(OmniUiTest):
         skeleton_preference_a = f"{preference_root}/{context_names[0]}/Skeletons"
         mesh_preference_b = f"{preference_root}/{context_names[1]}/Meshes"
         skeleton_preference_b = f"{preference_root}/{context_names[1]}/Skeletons"
+        kinds = ("cameras", "skeletons", "audio", "meshes")
         live_paths = [
-            f"/app/viewport/usdcontext-{context}/scene/{kind}/visible"
-            for context in context_names
-            for kind in ("meshes", "skeletons")
+            f"/app/viewport/usdcontext-{context}/scene/{kind}/visible" for context in context_names for kind in kinds
         ]
-        previous_settings = {
-            path: settings.get(path)
-            for path in (
-                mesh_preference_a,
-                skeleton_preference_a,
-                mesh_preference_b,
-                skeleton_preference_b,
-                *live_paths,
-            )
-        }
+        saved_paths = [
+            f"{preference_root}/{context}/{kind.capitalize()}" for context in context_names for kind in kinds
+        ]
+        previous_settings = {path: settings.get(path) for path in (*saved_paths, *live_paths)}
 
         def visibility(context, path=mesh_path):
             return UsdGeom.Imageable.Get(context.get_stage(), path).ComputeVisibility()
 
         window = None
         try:
+            # Kit retains its stage-open filters between runs, so open the fixtures with all types shown.
+            for path in live_paths:
+                settings.set(path, True)
             # Both contexts start with a visible mesh. Add an authored-visible skeleton to the first stage.
             for context in (context_a, context_b):
                 success, error = await context.open_stage_async(stage_path)
@@ -346,6 +343,11 @@ class TestSharedViewportWidget(OmniUiTest):
         finally:
             if window is not None:
                 await self.__destroy(window, widgets)
+            # Unsubscribe before restoring settings so the test bindings cannot rewrite them.
+            for name in context_names:
+                binding = _viewport_extension._VISIBILITY_BY_CONTEXT.pop(name, None)
+                if binding is not None:
+                    binding.destroy()
             for context in (context_a, context_b):
                 await context.close_stage_async()
                 omni.usd.release_all_hydra_engines(context)
@@ -354,6 +356,8 @@ class TestSharedViewportWidget(OmniUiTest):
                     settings.destroy_item(path)
                 else:
                     settings.set(path, value)
+
+        self.assertEqual({path: settings.get(path) for path in previous_settings}, previous_settings)
 
     async def test_terminal_remix_failure_dialog_requests_quit_for_each_dismissal_path(self):
         """Request app exit for every user-visible way to dismiss a terminal Remix failure."""
