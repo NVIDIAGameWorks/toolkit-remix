@@ -183,15 +183,76 @@ args = [
 ]
 timeout = 900
 
-# Run lightspeed end-to-end test suite, names starting with a-s
-[repo_test.suites.lss_e2e_a2s]
+# Run lightspeed end-to-end test suite, 1 of 4
+# The lss e2e suites split names alphabetically into contiguous ranges balanced by measured runtime.
+# See docs_dev/internal/ci-e2e-test-jobs.md before changing the ranges.
+[repo_test.suites.lss_e2e_1of4]
 kind = "glob_and_exec"
 path = "${test_root}"
 
-[[repo_test.suites.lss_e2e_a2s.group]]
+[[repo_test.suites.lss_e2e_1of4.group]]
 include = [
-    "tests-lightspeed.[a-s]*${shell_ext}",
-    "tests-lightspeed.trex.[a-p]*${shell_ext}", # trex is so common, we have to split it
+    "tests-lightspeed.[a-s]*${shell_ext}",          # all non-trex lightspeed.* up to s (aftermath, event.*, light.gizmos, ...); trex starts with t
+    "tests-lightspeed.trex.[a-b]*${shell_ext}",     # trex.ai_tools, app.*, asset_* (asset_pipeline.core is heavy)
+    "tests-lightspeed.trex.c*${shell_ext}",         # trex.camera_*, capture*, comfyui.* (heavy), commands, and any other trex.c* name
+]
+exclude = [
+    "tests-lightspeed.trex.co[n-z]*${shell_ext}",   # contexts and control.* run in 2of4
+]
+"platform:linux-x86_64".include = []  # we only test pip archive for linux
+"platform:linux-x86_64".exclude = []
+args = [
+    "-n", "default", # skip startup tests for e2e, they will run in unit
+    "--portable", "--portable-root", "${root}/portable",
+    "--/exts/omni.kit.test/runTestsFilter='lightspeed.*.tests.e2e.*'",
+    "--/exts/omni.kit.test/testExtCodeChangeAnalyzerEnabled=False",
+    "--/exts/omni.kit.test/testExtRetryStrategy='retry-on-failure'",
+    "--/exts/omni.kit.test/testExtMaxTestRunCount=3",
+    "--", # Every parameter after will be passed directly to each extension tests as parameters
+    "--/exts/omni.kit.registry.nucleus/accounts/0/read=svc-kit-extension-viewer:Trgkyw25PB6SFLV9MaACfp",
+    "--/exts/lightspeed/trex/viewports/shared/widget/activateRemixRenderer=false",
+    "--no-window",
+]
+timeout = 1800
+
+# Run lightspeed end-to-end test suite, 2 of 4
+[repo_test.suites.lss_e2e_2of4]
+kind = "glob_and_exec"
+path = "${test_root}"
+
+[[repo_test.suites.lss_e2e_2of4.group]]
+include = [
+    "tests-lightspeed.trex.co[n-z]*${shell_ext}",   # trex.contexts, control.* (control.stagecraft is heavy)
+    "tests-lightspeed.trex.[d-o]*${shell_ext}",     # trex.home ... trex.mod_packaging_* (job_queue, logic, mcp, menu, ...)
+    "tests-lightspeed.trex.p*${shell_ext}",         # trex.packaging.* and any other trex.p* name
+]
+exclude = [
+    "tests-lightspeed.trex.p[r-z]*${shell_ext}",    # project_*, properties_*, and property_* run in 3of4
+]
+"platform:linux-x86_64".include = []  # we only test pip archive for linux
+"platform:linux-x86_64".exclude = []
+args = [
+    "-n", "default", # skip startup tests for e2e, they will run in unit
+    "--portable", "--portable-root", "${root}/portable",
+    "--/exts/omni.kit.test/runTestsFilter='lightspeed.*.tests.e2e.*'",
+    "--/exts/omni.kit.test/testExtCodeChangeAnalyzerEnabled=False",
+    "--/exts/omni.kit.test/testExtRetryStrategy='retry-on-failure'",
+    "--/exts/omni.kit.test/testExtMaxTestRunCount=3",
+    "--", # Every parameter after will be passed directly to each extension tests as parameters
+    "--/exts/omni.kit.registry.nucleus/accounts/0/read=svc-kit-extension-viewer:Trgkyw25PB6SFLV9MaACfp",
+    "--/exts/lightspeed/trex/viewports/shared/widget/activateRemixRenderer=false",
+    "--no-window",
+]
+timeout = 1800
+
+# Run lightspeed end-to-end test suite, 3 of 4
+[repo_test.suites.lss_e2e_3of4]
+kind = "glob_and_exec"
+path = "${test_root}"
+
+[[repo_test.suites.lss_e2e_3of4.group]]
+include = [
+    "tests-lightspeed.trex.p[r-z]*${shell_ext}",    # trex.project_*, properties_pane.* (heavy), property_transfer
 ]
 exclude = []
 "platform:linux-x86_64".include = []  # we only test pip archive for linux
@@ -237,20 +298,21 @@ args = [
 ]
 timeout = 1800
 
-# Run lightspeed end-to-end test suite, names starting with t-z
-[repo_test.suites.lss_e2e_t2z]
+# Run lightspeed end-to-end test suite, 4 of 4
+# Unlike 1-3 of 4, it runs with the HdRemix renderer active, which lightspeed.trex.viewports.shared.widget tests need.
+[repo_test.suites.lss_e2e_4of4]
 kind = "glob_and_exec"
 path = "${test_root}"
 
-[[repo_test.suites.lss_e2e_t2z.group]]
+[[repo_test.suites.lss_e2e_4of4.group]]
 include = [
-    "tests-lightspeed.[t-z]*${shell_ext}",
+    "tests-lightspeed.[t-z]*${shell_ext}",          # trex.q* ... trex.z* (stage_manager, viewports.*, ...), tool.*, ui_scene.*; trex a-p excluded below
 ]
 serial = [
     "tests-lightspeed.trex.viewports.shared.widget${shell_ext}",
 ]
 exclude = [
-    "tests-lightspeed.trex.[a-p]*${shell_ext}", # trex is so common, we have to split it (these are run in a2s above)
+    "tests-lightspeed.trex.[a-p]*${shell_ext}", # these run in 1of4, 2of4, and 3of4 above
 ]
 "platform:linux-x86_64".include = []  # we only test pip archive for linux
 "platform:linux-x86_64".exclude = []
