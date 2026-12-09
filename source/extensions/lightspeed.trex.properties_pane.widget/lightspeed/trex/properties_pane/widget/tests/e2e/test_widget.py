@@ -20,8 +20,10 @@ from pathlib import Path
 from unittest import mock
 
 import omni.kit.undo
+import omni.kit.usd.layers as layers
 import omni.ui as ui
 import omni.usd
+from carb.eventdispatcher import get_eventdispatcher
 from carb.input import KEYBOARD_MODIFIER_FLAG_CONTROL, KeyboardInput
 from lightspeed.common.constants import PARTICLE_SCHEMA_NAME
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
@@ -2387,3 +2389,150 @@ class TestAssetReplacementsWidget(AsyncTestCase):
         await self.__wait_until(layer_labels, "Root layer should be expanded to show sublayers")
 
         await self.__destroy(_window, _wid)
+
+    async def test_editor_repeated_show_reveals_working_layer_without_changing_selection(self):
+        """Reveal the working layer when Editor is shown again without selecting its row."""
+        # Restore the replacement edit target through the app core before opening the real Editor pane.
+        _LayerManagerCore(context_name="").set_edit_target_layer_of_type(_LayerType.replacement, do_undo=False)
+        stage = omni.usd.get_context("").get_stage()
+        root = stage.GetRootLayer()
+        original_sublayers = list(root.subLayerPaths)
+        self.addCleanup(setattr, root, "subLayerPaths", original_sublayers)
+        # Put the working layer beyond the short layer viewport so reveal must scroll as well as expand.
+        siblings = [Sdf.Layer.CreateNew(str(Path(self.temp_dir.name) / f"sibling{i}.usda")) for i in range(12)]
+        root.subLayerPaths = [layer.identifier for layer in siblings] + original_sublayers
+        window, pane = await self.__setup_widget("test_editor_working_layer_reveal")
+        manager = pane._layer_tree_widget
+        root_identifier = root.identifier
+        target_identifier = stage.GetEditTarget().GetLayer().identifier
+        self.assertNotEqual(root_identifier, target_identifier)
+        await self.__wait_until(
+            lambda: (
+                manager._refresh_task
+                and manager._refresh_task.done()
+                and pane._layer_reveal_task
+                and pane._layer_reveal_task.done()
+            ),
+            "Expected the layer manager to finish its initial publication",
+        )
+
+        # Select the root and collapse its children so the working layer is no longer displayed.
+        manager._layer_tree_widget._tree_scroll_frame.scroll_y = 0
+        root_row = ui_test.find(f"{window.title}//Frame/**/Frame[*].tooltip=='{root_identifier}'")
+        self.assertIsNotNone(root_row)
+        await root_row.click()
+        await self.__wait_until(
+            lambda: (
+                [item.data["layer"].identifier for item in manager._layer_tree_widget.selection] == [root_identifier]
+            ),
+            "Expected the user's root-layer row selection",
+        )
+        root_branch = next(
+            branch
+            for branch in ui_test.find_all(f"{window.title}//Frame/**/HStack[*].identifier=='expansion_stack'")
+            if abs(branch.center.y - root_row.center.y) < 8
+        )
+        await root_branch.click()
+        root_item = manager._model.get_item_children()[0]
+        await self.__wait_until(
+            lambda: not manager._layer_tree_widget.is_expanded(root_item),
+            "Expected the root to collapse before showing Editor again",
+        )
+
+        # Use Editor's existing show entry point; only the working layer should be revealed.
+        pane.show(True)
+
+        def working_layer_revealed():
+            if not pane._layer_reveal_task or not pane._layer_reveal_task.done():
+                return False
+            target_row = ui_test.find(f"{window.title}//Frame/**/Frame[*].tooltip=='{target_identifier}'")
+            if not target_row or not manager._layer_tree_widget.is_expanded(manager._model.get_item_children()[0]):
+                return False
+            viewport = manager._layer_tree_widget._tree_scroll_frame
+            top = viewport.screen_position_y
+            return (
+                viewport.scroll_y > 0
+                and top <= target_row.position.y
+                and target_row.position.y + target_row.size.y <= top + viewport.computed_height
+            )
+
+        await self.__wait_until(working_layer_revealed, "Expected Editor show to frame the working layer")
+        self.assertEqual(
+            [root_identifier],
+            [item.data["layer"].identifier for item in manager._layer_tree_widget.selection],
+        )
+        self.assertEqual(target_identifier, stage.GetEditTarget().GetLayer().identifier)
+        self.assertTrue(manager._model.edit_target_layer.data["authoring"])
+        ancestor = manager._model.edit_target_layer.parent
+        while ancestor:
+            self.assertTrue(manager._layer_tree_widget.is_expanded(ancestor))
+            ancestor = ancestor.parent
+        self.assertEqual(1, len(self.__visible(f"{window.title}//Frame/**/Image[*].name=='LayerActive'")))
+
+        # Interrupt a new reveal, spend a rendered interval hidden, then reopen the same manager on a new target.
+        pane.show(True)
+        pending_reveal = pane._layer_reveal_task
+        self.assertFalse(pending_reveal.done())
+        pane.show(False)
+        window.visible = False
+        await self.__wait_until(pending_reveal.done, "Expected the pending reveal to finish while Editor is hidden")
+        self.assertFalse(window.visible)
+        target_identifier = siblings[-1].identifier
+        target_changed = []
+        target_subscription = get_eventdispatcher().observe_event(
+            event_name=layers.layer_event_name(layers.LayerEventType.EDIT_TARGET_CHANGED),
+            filter=layers.get_layers(omni.usd.get_context("")).get_event_key(),
+            on_event=lambda _: target_changed.append(True),
+            observer_name="lightspeed.trex.properties_pane.widget.tests:hidden_edit_target",
+        )
+        try:
+            stage.SetEditTarget(siblings[-1])
+            await self.__wait_until(lambda: target_changed, "Expected the hidden edit-target event to be delivered")
+        finally:
+            del target_subscription
+        window.visible = True
+        pane.show(True)
+        await self.__wait_until(working_layer_revealed, "Expected reopening Editor to reveal its current target")
+        self.assertEqual(
+            [root_identifier], [item.data["layer"].identifier for item in manager._layer_tree_widget.selection]
+        )
+        self.assertTrue(manager._model.edit_target_layer.data["authoring"])
+
+        # Keep the saved section closed when Editor returns, then reveal the target only when reopened.
+        header = await self.__scroll_to_label(window.title, "LAYERS")
+        await header.click()
+        await self.__wait_until(
+            lambda: pane._layer_collapsable_frame.root.collapsed,
+            "Expected the Layers section to close",
+        )
+        pane.show(False)
+        pane.show(True)
+        self.assertTrue(pane._layer_collapsable_frame.root.collapsed)
+        self.assertFalse(manager._visible)
+        header = await self.__scroll_to_label(window.title, "LAYERS")
+        await header.click()
+        await self.__wait_until(
+            lambda: not pane._layer_collapsable_frame.root.collapsed and working_layer_revealed(),
+            "Expected reopening Layers to frame the working layer",
+        )
+        self.assertEqual(
+            [root_identifier],
+            [item.data["layer"].identifier for item in manager._layer_tree_widget.selection],
+        )
+
+        # Restoring the open section state under a hidden parent must not show the manager prematurely.
+        await header.click()
+        await self.__wait_until(
+            lambda: pane._layer_collapsable_frame.root.collapsed,
+            "Expected the Layers section to close before hiding Editor",
+        )
+        pane.show(False)
+        pane._layer_collapsable_frame.root.collapsed = False
+        self.assertFalse(pane.window_visible)
+        self.assertFalse(manager._visible)
+        pane.show(True)
+        await self.__wait_until(working_layer_revealed, "Expected the restored open section to reveal its target")
+        self.assertEqual(
+            [root_identifier],
+            [item.data["layer"].identifier for item in manager._layer_tree_widget.selection],
+        )

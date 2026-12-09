@@ -12,17 +12,26 @@ when a transfer target is available.
 - Select and display the property panels relevant to the current USD selection.
 - Preserve collapsible-panel state and coordinate property-panel interactions.
 - Keep horizontal scrolling disabled while clipping overflowing content within the pane hierarchy.
+- Reveal the working layer when Editor shows its expanded Layers section without changing row selection.
 
 ## Non-Responsibilities
 
 - Defining the responsive sizing or component-level clipping of individual property widgets.
 - Controlling the minimum width of the viewport/Properties pane splitter.
+- Selecting a layer or changing the USD edit target merely because Editor is shown.
 
 ## Architecture
 
 - `AssetReplacementsPane` builds the pane, owns the root scrolling frame, and responds to USD selection changes.
 - Specialized property-widget extensions supply the editors hosted in each collapsible panel.
 - The shared viewport extension owns the surrounding viewport/Properties pane splitter.
+
+`PropertiesWindow` connects layout restoration and dock-tab return to the pane's `update_layer_manager_visibility()`
+method, also called when pane visibility or the Layers section's expansion state changes. `AssetReplacementsPane`
+uses both states to update the existing layer tree and schedule a reveal task when the Layers section is displayed.
+The task calls `LayerTreeWidget.frame_edit_target()` to expand the working layer's ancestors and scroll its row into
+view while preserving row selection. Hiding the Layers section or destroying the pane cancels pending framing.
+See the [Layer Tree Widget architecture](../../omni.flux.layer_tree.usd.widget/docs/README.md#architecture).
 
 Selection changes close floating Curve and Gradient editors even when the pane is pinned. The pane stays pinned;
 reopening edits its original targets. Closing or replacing the owning USD stage clears the Object, Material, Particle,

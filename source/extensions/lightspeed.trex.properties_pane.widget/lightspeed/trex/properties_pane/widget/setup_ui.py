@@ -19,6 +19,7 @@ from __future__ import annotations
 
 __all__ = ["AssetReplacementsPane", "CollapsiblePanels"]
 
+import asyncio
 import functools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import omni.client
+import omni.kit.app
 import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
 from lightspeed.common.constants import GAME_READY_ASSETS_FOLDER as _GAME_READY_ASSETS_FOLDER
@@ -185,6 +187,7 @@ class AssetReplacementsPane(_WorkspaceWidget):
             setattr(self, attr, value)
 
         self._context_name = context_name
+        self._layer_reveal_task = None
         self._usd_context = omni.usd.get_context(context_name)
         self._replacement_core = _AssetReplacementCore(context_name)
         self._layers_core = _AssetReplacementLayersCore(context_name)
@@ -430,11 +433,7 @@ class AssetReplacementsPane(_WorkspaceWidget):
                                     project_layer_transfer_fn=self._show_layer_transfer_window,
                                 )
                             self._layer_collapsable_frame.root.set_collapsed_changed_fn(
-                                functools.partial(
-                                    self.__on_collapsable_frame_changed,
-                                    CollapsiblePanels.LAYERS,
-                                    self._layer_tree_widget,
-                                )
+                                self.__on_layers_section_collapsed_changed
                             )
 
                             ui.Spacer(height=ui.Pixel(16))
@@ -671,6 +670,10 @@ class AssetReplacementsPane(_WorkspaceWidget):
         self._refresh_mesh_properties_widget()
         self._refresh_material_properties_widget()
         self._refresh_particle_properties_widget()
+
+    def __on_layers_section_collapsed_changed(self, collapsed: bool):
+        self._collapsible_frame_states[CollapsiblePanels.LAYERS] = not collapsed
+        self.update_layer_manager_visibility()
 
     def __on_collapsable_frame_changed(
         self,
@@ -981,11 +984,21 @@ class AssetReplacementsPane(_WorkspaceWidget):
         self._selection_tree_widget.refresh()
         self.__refresh_property_widgets(include_collapsed=True)
 
+    def update_layer_manager_visibility(self) -> None:
+        """Show and reveal the layer manager when its section and parent window are visible."""
+        visible = self._collapsible_frame_states[CollapsiblePanels.LAYERS] and self.window_visible
+        self._layer_tree_widget.show(visible)
+        if self._layer_reveal_task:
+            self._layer_reveal_task.cancel()
+        self._layer_reveal_task = (
+            asyncio.ensure_future(self._layer_tree_widget.frame_edit_target()) if visible else None
+        )
+
     def show(self, visible: bool):
         super().show(visible)
         # Update the widget visibility
         self.root_widget.visible = visible
-        self._layer_tree_widget.show(self._collapsible_frame_states[CollapsiblePanels.LAYERS] and visible)
+        self.update_layer_manager_visibility()
         self._bookmark_tree_widget.show(self._collapsible_frame_states[CollapsiblePanels.BOOKMARKS] and visible)
         # self._selection_history_widget.show(self._collapsible_frame_states[CollapsiblePanels.HISTORY] and visible)
         self._selection_tree_widget.show(self._collapsible_frame_states[CollapsiblePanels.SELECTION] and visible)
@@ -1003,6 +1016,12 @@ class AssetReplacementsPane(_WorkspaceWidget):
             self.refresh()
 
     def destroy(self):
+        if self._layer_reveal_task:
+            self._layer_reveal_task.cancel()
+            self._layer_reveal_task = None
+        if self._layer_tree_widget is not None:
+            self._layer_tree_widget.show(False)
+            self._layer_tree_widget.destroy()
         if self._property_transfer_window is not None:
             self._property_transfer_window.destroy()
         if self._context_menu is not None:

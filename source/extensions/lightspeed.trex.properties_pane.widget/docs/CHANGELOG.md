@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.17.11]
+### Fixed
+- Revealed the working layer when returning to Editor through layouts or dock tabs while preserving row selection and the Layers section state.
+
+### Changed
+- Clarified Editor display, Layers section, and layer manager visibility callback names without changing behavior.
+- Scheduled edit-target framing from the Properties pane and canceled pending work when its Layers section is hidden or the pane is destroyed.
+- Required layer-tree widget 1.16.0 or newer for edit-target framing.
+
 ## [1.17.10]
 ### Fixed
 - Show material particle properties from mesh selections using supported authoring paths shared by editing, pinning, and definition transfer.
