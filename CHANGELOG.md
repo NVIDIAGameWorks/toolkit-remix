@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6340: Kept Layers action icons accessible when narrowing the Editor panel while layer names scroll independently.
 - Fixed material particle emitter selection, added separate mesh and material creation actions with supported authoring targets, preserved mesh selection for Stage Manager particle actions, and prevented expired color editors from blocking Properties refresh after stage changes.
 - REMIX-4495: Fixed light icons, particle icons, and light manipulators disappearing after the viewport is resized, for example by dragging the divider between the viewport and Stage Manager.
+- Revealed the working layer when returning to Editor by expanding its ancestors and scrolling it into view while preserving row selection and the Layers section state.
 
 ### Removed
 

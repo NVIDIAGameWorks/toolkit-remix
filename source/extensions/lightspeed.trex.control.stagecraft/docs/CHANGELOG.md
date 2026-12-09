@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.9.4]
+### Changed
+- Added workflow coverage for revealing the working layer on layout and Editor dock-tab returns without changing row selection.
+- Restored workspace docking after Editor tab tests and waited for outbound layout completion before returning to Modding.
+- Covered a row click accepted while the working layer is being revealed on Editor dock-tab return.
+- Shared one timeout across Editor reveal and navigation workflow waits.
+- Restored Ingestion extension and stage state acquired by the layout navigation test, including on failure.
+- Kept Editor dock-return coverage separate from the shared layer widget's layer-deletion framing-race E2E.
+
 ## [1.9.3]
 ### Added
 - Cover material emitter removal preserving mesh selection and restoring Properties creation actions.

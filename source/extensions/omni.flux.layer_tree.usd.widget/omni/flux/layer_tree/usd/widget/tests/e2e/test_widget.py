@@ -15,7 +15,9 @@
 * limitations under the License.
 """
 
+import asyncio
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 import omni.kit.commands
@@ -90,6 +92,72 @@ class TestWidget(AsyncTestCase):
                 return result
             await ui_test.wait_n_updates(1)
         raise AssertionError(failure_message)
+
+    async def test_frame_edit_target_deleting_sibling_during_framing_reveals_published_target(self):
+        """Keep the working layer visible when deleting a sibling republishes the tree during framing."""
+        # Open a real nested working layer and a removable sibling in a viewport smaller than the expanded tree.
+        branch, target, sibling = [
+            Sdf.Layer.CreateNew(str(Path(self.temp_dir.name) / f"{name}.usda"))
+            for name in ("branch", "working", "sibling")
+        ]
+        root = self.stage.GetRootLayer()
+        branch.subLayerPaths.append(target.identifier)
+        root.subLayerPaths = [branch.identifier, sibling.identifier]
+        self.stage.SetEditTarget(Usd.EditTarget(target))
+        window, widget = await self.__setup_widget_with_tree()
+        tree = widget._layer_tree_widget
+        await self.__wait_until(
+            lambda: widget._refresh_task and widget._refresh_task.done() and widget._model.edit_target_layer,
+            "The working layer did not finish loading",
+        )
+
+        # Select the root and collapse it before requesting reveal, preserving a selection different from the target.
+        await ui_test.find(f"{window.title}//Frame/**/Frame[*].tooltip=='{root.identifier}'").click()
+        self.assertEqual([root.identifier], [item.data["layer"].identifier for item in tree.selection])
+        tree.height = ui.Pixel(64)
+        old_target = widget._model.edit_target_layer
+        root_item = widget._model.get_item_children()[0]
+        tree.set_expanded(root_item, False, False)
+        subscription = None
+        reveal = asyncio.ensure_future(widget.frame_edit_target())
+        try:
+            await self.__wait_until(
+                lambda: tree.is_expanded(root_item), "Framing did not expand the working layer's parents"
+            )
+
+            # Execute the same removal command used by the Layers panel while framing is still in flight.
+            overlap = []
+            subscription = widget._model.subscribe_refresh_started(lambda: overlap.append(not reveal.done()))
+            omni.kit.commands.execute(
+                "RemoveSublayerCommand", layer_identifier=root.identifier, sublayer_position=1, usd_context=""
+            )
+            await self.__wait_until(
+                lambda: reveal.done() and widget._refresh_task.done() and widget._model.edit_target_layer,
+                "Framing and layer deletion did not finish",
+            )
+            reveal.result()
+        finally:
+            del subscription
+            reveal.cancel()
+            with suppress(asyncio.CancelledError):
+                await reveal
+
+        # The replacement row must be framed, with the root still selected and the working-layer marker unchanged.
+        self.assertTrue(any(overlap), "The layer deletion did not overlap framing")
+        current = widget._model.edit_target_layer
+        self.assertIsNot(old_target, current)
+        self.assertNotIn(sibling.identifier, root.subLayerPaths)
+        self.assertEqual(target, self.stage.GetEditTarget().GetLayer())
+        self.assertEqual([root.identifier], [item.data["layer"].identifier for item in tree.selection])
+        parent = current.parent
+        while parent:
+            self.assertTrue(tree.is_expanded(parent))
+            parent = parent.parent
+        self.assertTrue(current.data["authoring"])
+        viewport = tree._tree_scroll_frame
+        top = list(tree.iter_visible_items()).index(current) * widget._delegate.row_height
+        self.assertGreaterEqual(top, viewport.scroll_y)
+        self.assertLessEqual(top + widget._delegate.row_height, viewport.scroll_y + viewport.computed_height)
 
     async def test_create_new_layer(self):
         root = self.stage.GetRootLayer()

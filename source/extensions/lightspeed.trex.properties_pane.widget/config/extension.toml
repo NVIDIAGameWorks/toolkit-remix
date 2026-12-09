@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.17.10"
+version = "1.17.11"
 authors =["Damien Bataille <dbataille@nvidia.com>"]
 title = "NVIDIA RTX Remix Properties Pane Asset Replacements widget for the StageCraft"
 description = "Asset Replacements Properties Pane widget for NVIDIA RTX Remix StageCraft App"
@@ -31,7 +31,7 @@ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit/-/tr
 "omni.flux.bookmark_tree.widget" = {}
 "omni.flux.selection_history_tree.widget" = {}
 "omni.flux.selection_history_tree.model.usd" = {}
-"omni.flux.layer_tree.usd.widget" = {}
+"omni.flux.layer_tree.usd.widget" = { version = "1.16.0" }
 "omni.flux.utils.common" = {}
 "omni.flux.utils.widget" = {}
 "omni.ui" = {}

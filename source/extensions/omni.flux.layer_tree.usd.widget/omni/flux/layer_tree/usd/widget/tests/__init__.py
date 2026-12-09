@@ -17,5 +17,6 @@
 
 from .e2e.test_widget import TestWidget
 from .unit.test_model import TestModel
+from omni.flux.layer_tree.usd.widget.tests.unit.test_setup_ui import TestLayerTreeWidget
 
-__all__ = ["TestModel", "TestWidget"]
+__all__ = ["TestLayerTreeWidget", "TestModel", "TestWidget"]
