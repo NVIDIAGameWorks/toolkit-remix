@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6583: Replaced the `fast-version` pip package with in-repo endpoint versioning. REST requests without a version use the latest endpoint version.
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-79e500f-main`
 - Split the lightspeed Windows E2E CI jobs `lss-e2e-tests-windows-a2s` and `t2z` into four alphabetical jobs, `1of4` through `4of4`, balanced by runtime, to reduce timeout risk on slower runners.
+- Update Remix target dependencies: hdremix and omni_core_materials to `ext-bc37ea2-main`
 
 ### Fixed
 
