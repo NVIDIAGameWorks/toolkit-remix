@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.16.1]
+### Fixed
+- Kept row selection when a layer refresh starts before the previous refresh has restored it.
+
 ## [1.16.0]
 ### Added
 - Added `frame_edit_target()` to expand and scroll to the current USD edit target while preserving row selection.
