@@ -390,6 +390,10 @@ class LayerTreeWidget:
         if not self._loading_frame:
             return
         if started:
+            # A restore from an earlier refresh would clear the guard while this refresh replaces its items.
+            if self._refresh_task:
+                self._refresh_task.cancel()
+                self._refresh_task = None
             self._refresh_selection_pending = True
         self._loading_frame.visible = started
         self._layer_tree_widget.visible = not started
