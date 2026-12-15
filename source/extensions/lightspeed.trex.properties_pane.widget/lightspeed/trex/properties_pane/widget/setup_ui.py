@@ -21,7 +21,7 @@ __all__ = ["AssetReplacementsPane", "CollapsiblePanels"]
 
 import asyncio
 import functools
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -51,7 +51,7 @@ from lightspeed.trex.replacement.core.shared import Setup as _AssetReplacementCo
 from lightspeed.trex.replacement.core.shared.layers import AssetReplacementLayersCore as _AssetReplacementLayersCore
 from lightspeed.trex.selection_tree.widget import SetupUI as _SelectionTreeWidget
 from lightspeed.trex.utils.common.prim_utils import get_transferable_prim_specs as _get_transferable_prim_specs
-from lightspeed.trex.utils.common.prim_utils import get_transferable_property_specs as _get_transferable_property_specs
+from lightspeed.trex.utils.common.prim_utils import get_transferable_property_specs
 from lightspeed.trex.utils.common.prim_utils import (
     get_transferable_reference_specs as _get_transferable_reference_specs,
 )
@@ -71,6 +71,7 @@ from omni.flux.utils.widget.collapsable_frame import (
     PropertyCollapsableFrameAction as _PropertyCollapsableFrameAction,
     PropertyCollapsableFrameWithInfoPopup as _PropertyCollapsableFrameWithInfoPopup,
 )
+from omni.kit.usd.layers import LayerUtils
 from pxr import Sdf, Tf, Usd
 
 if TYPE_CHECKING:
@@ -199,6 +200,7 @@ class AssetReplacementsPane(_WorkspaceWidget):
         self._layer_validation_error_msg = ""
 
         self._collapsible_frame_states = {}
+        self._property_group_menu_task: asyncio.Task | None = None
 
         self.__create_ui()
         self._sub_stage_event = get_eventdispatcher().observe_event(
@@ -216,26 +218,120 @@ class AssetReplacementsPane(_WorkspaceWidget):
         self.__on_go_to_ingest_tab()
 
     def _build_layer_transfer_menu(
-        self, model, item, property_stack: list[Sdf.PropertySpec], sub_layers: set[str], enabled: bool
+        self,
+        model,
+        item,
+        property_stacks_by_row: dict[Any, tuple[list[Sdf.PropertySpec], ...]],
+        sub_layers: set[str],
+        enabled: bool,
     ) -> None:
-        if not enabled:
+        """Add the transfer action for the clicked row or selected property rows.
+
+        Args:
+            model: Property model owning the rows.
+            item: Row whose modification menu was opened.
+            property_stacks_by_row: Separate composed property stacks owned by each eligible row.
+            sub_layers: Layer identifiers allowed as transfer sources.
+            enabled: Whether the clicked row supports layer transfers.
+        """
+        if not enabled or not property_stacks_by_row:
             return
 
-        valid_layer_identifiers = {layer.identifier for layer in self._layer_manager.get_valid_transfer_target_layers()}
-        transfer_stack = _get_transferable_property_specs(property_stack, valid_layer_identifiers, sub_layers)
-        if not transfer_stack or not self._layer_manager.can_transfer_from_layers(
-            (spec.layer.identifier for spec in transfer_stack), valid_layer_identifiers
-        ):
+        transfer_stack = self._get_transferable_properties(
+            (stack for row_stacks in property_stacks_by_row.values() for stack in row_stacks), sub_layers
+        )
+        if not transfer_stack:
             return
 
+        multiple_properties = False
+        if len(property_stacks_by_row) > 1:
+            clicked_spec_keys = {
+                (spec.layer.identifier, spec.path) for stack in property_stacks_by_row.get(item, ()) for spec in stack
+            }
+            multiple_properties = any(
+                (spec.layer.identifier, spec.path) not in clicked_spec_keys for spec in transfer_stack
+            )
         ui.Separator()
         ui.MenuItem(
-            "Transfer This Property Modification to Layer...",
+            "Transfer Selected Property Modifications to Layer..."
+            if multiple_properties
+            else "Transfer This Property Modification to Layer...",
+            identifier="property_modifications_transfer",
             triggered_fn=functools.partial(
                 self._show_transfer_window,
                 transfer_stack,
-                display_name=item.name_models[0].get_value_as_string() if item.name_models else "",
+                display_name="Selected Properties"
+                if multiple_properties
+                else item.name_models[0].get_value_as_string()
+                if item.name_models
+                else "",
             ),
+        )
+
+    def _get_transferable_properties(
+        self, property_stacks: Iterable[Sequence[Sdf.PropertySpec]], sub_layers: set[str]
+    ) -> tuple[Sdf.PropertySpec, ...]:
+        """Return property specs that can be moved to another layer.
+
+        Args:
+            property_stacks: Authored spec stacks for the composed properties.
+            sub_layers: Layer identifiers allowed as transfer sources.
+
+        Returns:
+            Transferable property specs, or an empty tuple when transfer validation fails.
+        """
+        stacks = iter(property_stacks)
+        first_stack = next(stacks, None)
+        if first_stack is None:
+            return ()
+        valid_layer_identifiers = {layer.identifier for layer in self._layer_manager.get_valid_transfer_target_layers()}
+        transfer_stack = get_transferable_property_specs(
+            first_stack, valid_layer_identifiers, sub_layers, additional_stacks=stacks
+        )
+        if not transfer_stack or not self._layer_manager.can_transfer_from_layers(
+            (spec.layer.identifier for spec in transfer_stack), valid_layer_identifiers
+        ):
+            return ()
+        return transfer_stack
+
+    def _build_property_group_transfer_menu_item(self, target: _PropertyGroupMenuTarget, property_items: list) -> None:
+        """Add a bulk property transfer action to an object or material section menu.
+
+        Args:
+            target: Properties section whose authored modifications should be transferred.
+            property_items: Rows for the section's current or pinned targets.
+        """
+        if target is _PropertyGroupMenuTarget.OBJECT:
+            display_name = "Object Properties"
+            identifier = "object_properties_transfer_all"
+        elif target is _PropertyGroupMenuTarget.MATERIAL:
+            display_name = "Material Properties"
+            identifier = "material_properties_transfer_all"
+        else:
+            return
+        stage = self._usd_context.get_stage()
+        if stage is None:
+            return
+        sub_layers = set(
+            LayerUtils.get_all_sublayers(stage, include_session_layers=True, include_anonymous_layers=False)
+        )
+        transfer_stack = self._get_transferable_properties(
+            (
+                stack
+                for item in property_items
+                if item.get_row_state().is_overriden
+                for stack in item.get_property_stacks()
+            ),
+            sub_layers,
+        )
+        if not transfer_stack and target is not _PropertyGroupMenuTarget.MATERIAL:
+            return
+        ui.Separator()
+        ui.MenuItem(
+            "Transfer All Property Modifications to Layer...",
+            identifier=identifier,
+            enabled=bool(transfer_stack),
+            triggered_fn=functools.partial(self._show_transfer_window, transfer_stack, display_name=display_name),
         )
 
     def _show_transfer_window(
@@ -313,6 +409,45 @@ class AssetReplacementsPane(_WorkspaceWidget):
         return None
 
     def _show_property_group_menu(self, config: _PropertyGroupMenuConfig) -> None:
+        """Resolve current property targets before opening the section menu."""
+        if self._property_group_menu_task is not None:
+            self._property_group_menu_task.cancel()
+            self._property_group_menu_task = None
+        if config.target is _PropertyGroupMenuTarget.MATERIAL:
+            self._property_group_menu_task = asyncio.ensure_future(self.__show_material_property_group_menu(config))
+            return
+
+        property_items = []
+        if config.target is _PropertyGroupMenuTarget.OBJECT:
+            collapsed = self._mesh_properties_collapsable_frame.root.collapsed
+            try:
+                self._refresh_mesh_properties_widget()
+                property_items = self._mesh_properties_widget.get_property_items()
+            finally:
+                if collapsed:
+                    self._mesh_properties_widget.show(False)
+        self._build_property_group_menu(config, property_items)
+
+    @omni.usd.handle_exception
+    async def __show_material_property_group_menu(self, config: _PropertyGroupMenuConfig) -> None:
+        frame = self._material_properties_collapsable_frame
+        widget = self._material_properties_widget
+        stage = self._usd_context.get_stage()
+        selected_prims = None if frame.pinned else self._get_prims_from_selection()
+        try:
+            property_items = await widget.get_property_items(selected_prims, refresh=frame.root.collapsed)
+            if (
+                self._window_visible
+                and self._usd_context.get_stage() == stage
+                and (frame.pinned if selected_prims is None else selected_prims == self._get_prims_from_selection())
+            ):
+                self._build_property_group_menu(config, property_items)
+        finally:
+            if self._material_properties_widget is widget and (not self._window_visible or frame.root.collapsed):
+                widget.show(False)
+
+    def _build_property_group_menu(self, config: _PropertyGroupMenuConfig, property_items: list) -> None:
+        """Build a section menu using the resolved property rows."""
         property_widget = self._get_property_group_menu_widget(config.target)
         if property_widget is None:
             return
@@ -330,6 +465,7 @@ class AssetReplacementsPane(_WorkspaceWidget):
                 identifier=config.collapse_identifier,
                 triggered_fn=property_widget.collapse_all_groups,
             )
+            self._build_property_group_transfer_menu_item(config.target, property_items)
             if config.include_particle_transfer_menu:
                 self._build_particle_system_transfer_menu_item()
         self._context_menu.show()
@@ -1022,6 +1158,9 @@ class AssetReplacementsPane(_WorkspaceWidget):
         if self._layer_tree_widget is not None:
             self._layer_tree_widget.show(False)
             self._layer_tree_widget.destroy()
+        if self._property_group_menu_task is not None:
+            self._property_group_menu_task.cancel()
+            self._property_group_menu_task = None
         if self._property_transfer_window is not None:
             self._property_transfer_window.destroy()
         if self._context_menu is not None:

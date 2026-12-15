@@ -7,6 +7,7 @@ The TREX Material Properties widget adapts the USD material property widget for 
 - Display the selected material's properties, label, and MDL path.
 - Provide material actions and runtime-dependent property groups.
 - Forward bulk group expansion controls through `expand_all_groups()` and `collapse_all_groups()`.
+- Expose property rows to the parent Properties pane for bulk layer transfers.
 
 ## Non-Responsibilities
 

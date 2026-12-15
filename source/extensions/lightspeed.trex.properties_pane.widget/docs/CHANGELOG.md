@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.18.0]
+### Added
+- Added Object and Material section menu actions to transfer all property modifications to a layer, and selected-row transfers from property menus.
+
 ## [1.17.11]
 ### Fixed
 - Revealed the working layer when returning to Editor through layouts or dock tabs while preserving row selection and the Layers section state.

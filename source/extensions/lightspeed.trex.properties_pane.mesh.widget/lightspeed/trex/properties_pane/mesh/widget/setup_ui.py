@@ -50,6 +50,7 @@ from omni.flux.properties_pane.transformation.usd.widget import TransformPropert
 from omni.flux.property_widget_builder.model.usd import BuildLayerTransferMenu as _BuildLayerTransferMenu
 from omni.flux.property_widget_builder.model.usd import PropertyGroupExpansionMixin as _PropertyGroupExpansionMixin
 from omni.flux.property_widget_builder.model.usd import PropertyGroupExpansionWidget as _PropertyGroupExpansionWidget
+from omni.flux.property_widget_builder.widget import ItemGroup
 from omni.flux.utils.common import Event as _Event
 from omni.flux.utils.common import EventSubscription as _EventSubscription
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
@@ -116,6 +117,7 @@ class SetupUI(_PropertyGroupExpansionMixin):
         self.__ref_mesh_field_is_editing = False
         self._current_reference_file_items = []
         self._current_instance_items = []
+        self._active_property_widgets = ()
         self.__will_change_prim_field = False
 
         self.__create_ui()
@@ -545,7 +547,13 @@ class SetupUI(_PropertyGroupExpansionMixin):
             self._property_widget.refresh(property_prims)
             self._remix_categories_vstack.visible = False
             self._remix_categories_frame.visible = False
+        else:
+            self._transformation_widget.show(False)
+            self._property_widget.show(False)
 
+        self._active_property_widgets = tuple(
+            widget for widget in self._iter_property_group_widgets() if widget.visible
+        )
         self._object_property_line.visible = all(
             [
                 self._transformation_widget.visible,
@@ -1009,11 +1017,21 @@ class SetupUI(_PropertyGroupExpansionMixin):
         dialog.show()
 
     def show(self, value):
-        self._transformation_widget.show(value)
-        self._property_widget.show(value)
+        """Show the property editors associated with the current Object targets."""
+        for widget in self._iter_property_group_widgets():
+            widget.show(value and widget in self._active_property_widgets)
 
     def _iter_property_group_widgets(self) -> tuple[_PropertyGroupExpansionWidget | None, ...]:
         return (self._transformation_widget, self._property_widget)
+
+    def get_property_items(self) -> list:
+        """Return transform and object property rows, including hidden rows."""
+        return [
+            item
+            for widget in self._active_property_widgets
+            for item in widget.property_model.get_all_items(include_hidden=True)
+            if not isinstance(item, ItemGroup)
+        ]
 
     def destroy(self):
         _reset_default_attrs(self)

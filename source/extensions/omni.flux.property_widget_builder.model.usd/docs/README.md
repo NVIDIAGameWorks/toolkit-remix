@@ -25,6 +25,12 @@ existing commands. `USDListener` routes USD changes back to the model. The deleg
 `USDModel` also supplies logical-group rows, `USDDelegate` claims them through field builders, and
 `USDPropertyWidget` connects the tree to layer notices. Models own USD synchronization and undoable authoring.
 Whole-color properties convert to their matching Gf vector type; numeric vector channels retain scalar conversion.
+Raw attribute reads return `None` after the owning stage closes so editor cancellation can finish during teardown.
+
+The row override menu passes a mapping of eligible rows to their composed property stacks as the third argument to
+`BuildLayerTransferMenu` callbacks. Each stack contains all authored opinions of one composed property. When the
+clicked row is selected, the mapping covers the eligible selection. Otherwise it covers the clicked row alone.
+The callback owner handles application-specific transfer validation.
 
 You can show custom names for attributes. For example here, `translateY` is just `Y`:
 

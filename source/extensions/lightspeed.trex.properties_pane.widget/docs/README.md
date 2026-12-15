@@ -7,6 +7,14 @@ The Object, Material, Particle, and Logic Properties section header `More` menus
 actions for their property groups. The Particle Properties menu also keeps the particle system definition transfer action
 when a transfer target is available.
 
+The Object and Material section menus also offer `Transfer All Property Modifications to Layer...` for the properties
+displayed by that panel. Choose a destination in the existing transfer dialog. A property row's `...` transfer action
+uses all eligible selected rows when the clicked row is selected; otherwise it transfers that row alone. Transfers
+retain the existing layer protections and can be undone or redone as one operation.
+Transfer filtering prefers eligible overrides within each composed property stack, including when one row covers several prims.
+Header transfers use the current selection even when a section is collapsed. A pinned section uses its pinned targets.
+The Material section transfer action stays visible but disabled when no eligible modifications can be transferred.
+
 ## Responsibilities
 
 - Select and display the property panels relevant to the current USD selection.

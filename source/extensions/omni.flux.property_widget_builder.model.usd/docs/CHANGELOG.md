@@ -2,6 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [6.0.0]
+### Changed
+- Pass composed property stacks keyed by eligible selected row as the third argument to layer-transfer callbacks.
+
+### Fixed
+- Allow color editors to finish cancelling after their owning USD stage closes.
+
 ## [5.0.3]
 ### Fixed
 - Allowed color rows from a closed stage to be released without blocking refreshed property controls.

@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.13.0]
+### Added
+- Exposed the latest material property refresh task so callers can await publication of the rows.
+
 ## [1.12.5]
 ### Changed
 - Verified authored relative texture paths and resolved source files in material editing coverage.
