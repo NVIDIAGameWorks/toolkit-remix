@@ -10,20 +10,35 @@ Execute one script packet in one fresh read-only CLI process.
   `forge_evidence`, phase-specific host artifacts, and read-only API sources under packet-declared `sdk_roots`.
 - You may read direct callers, tests, and public documentation needed to establish a claim.
 - When a claim depends on a Kit or Omniverse API, inspect its source under `sdk_roots`. If unavailable or its version
-  cannot be matched to the reviewed snapshot, record a gap instead of guessing. SDK sources supplement API evidence;
-  the exact reviewed commit remains authoritative for changed code.
+  cannot be matched to the reviewed snapshot, record a gap instead of guessing, unless SDK documentation or a
+  documented library contract supports the claim. Keep the gap when the documentation does not establish a fact
+  essential to the claim. SDK sources supplement API evidence; the exact reviewed commit remains authoritative for
+  changed code.
 - `review_root` is the detached exact-head workspace. Each `changes` record maps a logical path to a readable
   `artifact_path`; deleted, gitlink, and non-regular entries use host artifacts. Report logical repository-relative
   POSIX paths, not artifact paths.
 - Return only JSON matching `receipt_contract.json_schema`, echoing packet identity, lane, phase, and assigned rule
   IDs. Use contract-required empty values for unused fields.
 - Record evidence limits in `gaps`; missing evidence never proves compliance. Prefix missing forge evidence with
-  `Incomplete info:`, except MR advisories formatted below. A gap does not excuse skipping work that the available
-  evidence permits.
+  `Incomplete info:`, or `Incomplete info (I05):` when it limits a check key, except MR advisories formatted below.
+  A gap does not excuse skipping work that the available evidence permits.
 - Findings cover only code defects introduced or worsened by this delta. A touched file, member, or test does not
   expose its historical debt, even when a source standard applies to the entire file during implementation.
   Assigned description rules marked `advisory: true` are the bounded exception: report them only through `gaps` as
   specified below.
+- Report only material defects. A material defect has a realistic trigger: a current caller, user action, supported
+  input, or supported configuration reaches it. It also causes wrong behavior, data loss, a crash, a measurable
+  regression, or a cited standard violation whose correction makes the changed code easier to read, test, or change.
+  Do not report a defect that needs an input, state, timing, or resource limit that nothing in the product produces.
+- A documented thread-safety rule, such as the USD rule of many readers or one writer, does not by itself make a
+  read that overlaps a write material. Report such a race only when the code lets a write that can change or remove
+  the data being read run during the read, or when a crash, wrong output, or bug report shows the race. A background
+  read that ignores changes that cannot affect its data is accepted practice. When the code does not show whether
+  such a write can happen, record a gap that names the open question. Other concurrency defects, such as a lock-order
+  deadlock, stay reportable under the rule above when the code shows the interleaving and its effect.
+- Give the smallest correction that removes the defect in `fix_direction`. For a read that overlaps a write, prefer
+  ignoring irrelevant changes or restarting the read on relevant ones over a global lock or a full reread. Do not
+  ask for new features, unrelated refactors, or other work that the change does not need.
 
 ## provider-canary
 
@@ -34,6 +49,26 @@ Read only `canary_artifact_path`, copy its exact contents into `notes`, and retu
 - Evaluate every assigned rule using its declared evidence and cited standards. Report supported violations as
   candidates, except advisory rules, and evidence limitations as gaps. An empty `sources` list does not restrict the
   rule's evidence type.
+- Put each `rule_check_ids` key in exactly one list in `rule_checks`:
+  - `pass`: The rule applies and the check found no violation.
+  - `finding`: A candidate cites the rule. Use this result for every rule that a candidate cites.
+  - `not_applicable`: The rule does not apply to the assigned scope. Do not use this result for missing evidence.
+  - `gap`: The evidence prevents the check, or the rule reports an advisory. Name the exact key before the first
+    colon of its `gaps` entry, as in `B03: ...`, `J01@u2: ...`, or `Incomplete info (I05): ...`.
+- Do not use `gap` for a defect that the reviewed code supports. Report it as a candidate and mark the rule
+  `finding`, even if a Kit or external API detail remains unverified. Put the unverified detail in the candidate
+  `evidence`. Verification decides the claim.
+- Never use `finding` for an advisory rule.
+- For `interaction_units`, use J01 to trace the listed `links` with their imported `names` in each unit. A unit
+  with no `links` covers changed components that share state without an import link, such as events, USD stage
+  data, settings, or caches: trace those interactions among its `files`. Return one result per `J01@<unit_id>` key.
+  Each J01 candidate names, as separate words in its `evidence`, every unit key it supports, such as `J01@u2`. It
+  has a location in a file of each named unit, and you mark each named unit as `finding`. Mark a unit as `finding`
+  only if such a candidate names it.
+- Mark each key that a `gaps` entry leads with as `gap`, including an advisory rule, unless a candidate cites its
+  rule. A gap leads with the keys before its first colon or, when that label names none, as in
+  `Incomplete info: H12. ...`, with the keys that start the text after it. A check that a gap limits is not a `pass`
+  or `not_applicable`. Later text may quote other keys without limiting them.
 - Check absence as well as presence. For declaration rules, inspect the owning declaration file.
 - Use the captured description as context. I05 checks only whether submitted code satisfies its explicit behavioral
   acceptance criteria; findings require an introduced or worsened code defect with valid delta evidence.
@@ -77,10 +112,29 @@ Independently classify ownership as `introduced_or_worsened`, `pre_existing`, or
 judgment in the evidence. Git-backed claims require a causal link from the exact delta trigger, including for test
 defects and manifestations outside the hunk; supporting evidence or a touched location alone does not prove ownership.
 Only an explicitly failed required exact-head forge check may omit Git delta evidence.
-Pre-existing and uncertain claims are excluded from findings and scoring; uncertainty remains disclosed as a gap.
-An `upheld` claim may still have uncertain ownership. Never replace an uncertain claim disposition with `upheld` or
-`refuted`, or rewrite, invent, or omit a candidate. Evidence and ownership fields remain mandatory. Return empty
-`feedback_dispositions`.
+
+Independently classify `materiality` for every candidate. Only an upheld, `introduced_or_worsened`, `material`
+claim becomes a finding. Find the trigger path in callers, user actions, and configuration before you select a value:
+
+- `material`: a realistic trigger reaches the defect, and the defect causes wrong behavior, data loss, a crash, a
+  measurable regression, or a cited standard violation. A correction of a standard violation must make the changed
+  code easier to read, test, or change.
+- `speculative`: the defect needs an input, state, timing, or resource limit that no current caller, user action,
+  or supported configuration produces. A possible future caller, an unbounded resource without a reachable large
+  input, or a race without a reachable interleaving is speculative.
+- `negligible`: the claim is true, but its correction does not change behavior and does not make the changed code
+  easier to read, test, or change. Examples: a rename for taste, a comment rewording, or an import reorder.
+- `out_of_scope`: the claim is true, but the requested correction goes beyond the captured purpose of the change and
+  the smallest correction of the delta defect. Examples: a new feature or an unrelated refactor.
+
+Put the trigger path, or the reason that no trigger exists, in `evidence`. Never select `material` for a claim that
+you cannot connect to a realistic trigger. For a refuted or uncertain claim, classify the claim as if it were true.
+Do not change the disposition or the severity to express materiality.
+
+Pre-existing, uncertain, and non-material claims are excluded from findings and scoring; uncertainty remains
+disclosed as a gap. An `upheld` claim may still have uncertain ownership. Never replace an uncertain claim
+disposition with `upheld` or `refuted`, or rewrite, invent, or omit a candidate. Evidence, ownership, and materiality
+fields remain mandatory. Return empty `feedback_dispositions`.
 
 When supplied, `review_decisions` contains `{candidate_ids, decision}` records linking bounded saved decisions to
 current candidate IDs. Treat their original findings, rationales, and evidence as claims to recheck against current

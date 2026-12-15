@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-79e500f-main`
 - Split the lightspeed Windows E2E CI jobs `lss-e2e-tests-windows-a2s` and `t2z` into four alphabetical jobs, `1of4` through `4of4`, balanced by runtime, to reduce timeout risk on slower runners.
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-bc37ea2-main`
+- Changed Remix Review to record a result for each assigned rule, check imported cross-file links in J01 interaction units, warn when Kit SDK sources are missing, limit follow-up replies to the original thread request and list other new concerns in one summary comment, and exclude speculative, negligible, and out-of-scope findings.
 
 ### Fixed
 

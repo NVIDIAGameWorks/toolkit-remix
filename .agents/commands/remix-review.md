@@ -148,11 +148,16 @@ F-IDs, code-delta requirements, or effects on scores, ceilings, or verdicts. Mis
 not an established omission. Advisory content never invalidates a review; malformed receipts and worker failures
 still follow the normal completion checks. Feedback preserves these entries. See `packet-worker.md` for the contract.
 
-The host indexes both sides of the current delta, assigns every applicable rule at least once, and independently
-verifies candidates. Discovery evidence limits become disclosed gaps; they never justify forced `PASS` or skipping
-an assigned rule. The host excludes upheld pre-existing candidates before final synthesis. A valid `uncertain` disposition
-or upheld candidate with uncertain ownership is excluded from synthesis and scoring and becomes a gap retaining its
-candidate ID, title, and verifier evidence. The disposition remains recorded; uncertainty is never `PASS` or `refuted`.
+The host indexes both sides of the current delta, assigns every applicable rule, and independently verifies candidates.
+Each review receipt must report one result per assigned check: `pass`, `finding`, `not_applicable`, or `gap`.
+`coverage.gap_rule_checks` lists the packet ID and check key for each `gap` result.
+Do not select `pass` or `not_applicable` when evidence is insufficient. Do not omit the check.
+The verifier also classifies the materiality of each candidate as `material`, `speculative`, `negligible`, or
+`out_of_scope`. A material candidate has a realistic trigger, and its correction fixes a real defect or makes the
+changed code easier to read, test, or change. The host excludes upheld pre-existing and non-material candidates before
+synthesis, and the result counts each exclusion reason. It also excludes candidates with an `uncertain` disposition,
+or upheld candidates with uncertain ownership or conflicting materiality, from synthesis and scoring.
+A gap records the candidate ID, title, and verifier evidence. The disposition does not change.
 Missing or malformed receipts, invalid delta evidence, missing provenance, and incomplete rule coverage still fail
 closed. Final synthesis groups confirmed current causes, classifies them, supplies grounded score rationales and
 context, and issues a verdict for its cause groups. The host applies explicit acceptance afterward and derives the
@@ -258,9 +263,9 @@ trimmed printable `text` no larger than 8 KiB. Schema 1 remains a challenge-only
 Unknown targets, duplicate operations, and conflicting operations are rejected. Create decisions only from explicit
 user intent; a discussion reply or phrase such as "won't fix" does not itself authorize acceptance.
 
-Feedback requires a schema-3 Policy-9 source with matching review identity, formula, exact head/tree, and canonical
-forge-evidence hash. A remote hash mismatch or missing evidence requires a separately approved full review; the script
-never broadens the run silently.
+Feedback requires a schema-3 source made under the current assessment policy, with matching review identity, formula,
+exact head/tree, and canonical forge-evidence hash. A remote hash mismatch or missing evidence requires a separately
+approved full review; the script never broadens the run silently.
 
 Challenges run one exact-head canary and verification only for selected findings. The host recalculates the source
 snapshot without discovery, current-candidate verification, merge, compaction, or final synthesis. Responses are
@@ -331,22 +336,24 @@ same forge check and range resolution as `review`, and returns the resolved targ
 counted with the manifest's enumeration, `scope_line`, the selected `previous_run` ID or null, and
 `decision_counts: {refuted, accepted}`. It starts no provider and no review.
 
-`--jobs` defaults to 22 for Codex/Claude and 8 for Cursor, controls bounded packet sizing, and may decrease after an
-environment-limit failure. Timeouts split packets while conserving file, rule, or candidate coverage; an unsplittable
-part fails. `--deadline-seconds` has no default and covers preparation, provider readiness, forge resolution, scope
-setup, and workers. The scheduler bounds its synthesis reservation and worker timeouts to the available budget; see
-[review scheduling](../../docs_dev/tools/ai-agents.md#review-scheduling) for budget and failure semantics. At expiry,
-the host terminates workers and publishes no assessment.
+`--jobs` defaults to 22 for Codex/Claude and 8 for Cursor. It controls packet size and may decrease after an
+environment-limit failure. Timeouts split packets without loss of file, rule, interaction unit, or candidate coverage.
+A packet that cannot split fails. `--deadline-seconds` covers preparation, provider readiness, forge resolution,
+scope setup, and workers. This option has no default. See
+[review scheduling](../../docs_dev/tools/ai-agents.md#review-scheduling) for budget and failure rules.
+At the deadline, the host terminates workers and publishes no assessment.
 
 `--verify-model` selects another model on the same provider. A separate context remains independent even with the same
 model. Current-candidate verification tries to falsify each claim against code, callers, and tests; terminal failure
 still fails closed, while valid uncertainty becomes a disclosed gap.
 
-The `J` (holistic) rules are global rules that review the whole change as one unit. They hunt for bugs between changed
-components, design problems in the complete change, and duplicate logic between changed files. Their scope-review
-packets use `--high-level-reasoning` (default `high`) on the same provider and model. Other packets use `--reasoning`
-(default `medium`). The whole-change pass runs only in full reviews and follows the same evidence and delta-ownership
-requirements as other code-defect rules.
+The `J` (holistic) rules check interactions, design, and duplication across the change.
+J01 traces interactions at import links between changed production Python files. The host groups these links into
+[interaction units](../../docs_dev/tools/ai-agents.md#review-scheduling), each with its own check key.
+A `J01@shared` unit also traces interactions among changed production components that share state without an import.
+All J packets use `--high-level-reasoning` (default `high`) on the same provider and model.
+Other review packets use `--reasoning` (default `medium`).
+J rules run only in full reviews and follow the same evidence and delta-ownership requirements as other code-defect rules.
 
 Full reviews check provider readiness and run an exact-head read canary for each distinct provider/model/reasoning
 selection used by the review, whole-change pass, or verifier override. `doctor` probes its configured primary and

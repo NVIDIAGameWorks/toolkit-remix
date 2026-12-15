@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,7 @@ from .assessment import (
     validate_score_exemptions,
 )
 from .artifacts import canonical_hash, file_hash, write_bytes, write_json, write_json_atomic
+from .interactions import INTERACTION_RULE_ID, SHARED_STATE_UNIT_ID, InteractionUnit, plan_interaction_units
 from .process_pool import ProbeTimeout, ProviderPool, WorkerCompletion, WorkerSpec, run_git, run_probe
 from .progress_format import format_header, format_progress, format_stage_done, format_summary
 from .review_scope import (
@@ -68,13 +70,16 @@ from .review_scope import (
 )
 from .rules import (
     ASSESSMENT_POLICY_HASH,
+    MATERIALITY_RESULTS,
     RUBRIC_HASH,
+    RULE_CHECK_RESULTS,
     SCORE_FORMULA_VERSION,
     WORKLOAD_METRIC_VERSION,
     Rule,
     load_rule_registry,
     point_pool_for_lines,
     receipt_contract,
+    receipt_schema_version,
 )
 from .providers import (
     Provider,
@@ -126,6 +131,7 @@ _MEASURED_SECONDS_PER_PROMPT_KB = 3.5
 # prompt and the timeout, and the run measures the wall. The budget keeps a planned packet near
 # 250 rule-file units so its prompt stays far from its timeout wall.
 _PACKET_WORK_BUDGET = 250
+_INTERACTION_UNITS_PER_PACKET = 3
 
 # Verification candidates shard at this size to keep each evidence check bounded.
 _TAIL_SHARD_MAX_BYTES = 75 * 1024
@@ -169,6 +175,7 @@ class ReviewPacket:
     feedback_findings: tuple[dict, ...] = ()
     # History is frozen with the packet and grants no exemption without current evidence.
     review_decisions: tuple[dict, ...] = ()
+    interaction_units: tuple[InteractionUnit, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -329,6 +336,7 @@ class RunContext:
     # The planned review packet identifiers, stored once when the plan is made. The progress
     # fraction counts against this frozen set: mutable context state can never move it.
     planned_review_packet_ids: tuple[str, ...] = ()
+    interaction_units: tuple[InteractionUnit, ...] = ()
 
 
 def doctor(
@@ -1248,18 +1256,7 @@ def review(
         print(f"[remix-review] comparison previous_run={previous_run}", file=sys.stderr, flush=True)
     run_id = f"review-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"  # noqa: UP017
     run_dir = source_repository / "_build" / "remix-review" / run_id
-    accounts = " ".join(
-        f"{name}:{readiness[name].account.get('organization') or readiness[name].account.get('auth_method') or 'unknown'}"
-        for name in sorted(providers)
-    )
-    print(
-        f"[remix-review] disclosure providers={','.join(sorted(providers))} "
-        "read_scope=detached exact-head review checkout, complete change manifest, and patch "
-        f"web_search=general-knowledge queries may leave the host "
-        f"retained={run_dir / 'result.json'} accounts={accounts}",
-        file=sys.stderr,
-        flush=True,
-    )
+    _print_disclosure(providers, readiness, run_dir)
     run_dir.mkdir(parents=True, exist_ok=False)
     # The first heartbeat lands before the checkout: prep measured ~5s for the 95-file MR 1352
     # run on this host, but a slow forge must never leave the manifest silent.
@@ -1419,6 +1416,23 @@ def review(
     return result
 
 
+def _print_disclosure(providers: dict[str, Provider], readiness: dict[str, ProviderReadiness], run_dir: Path) -> None:
+    """Tell the user which providers read the change, what they can read, and what the run keeps."""
+    accounts = " ".join(
+        f"{name}:{readiness[name].account.get('organization') or readiness[name].account.get('auth_method') or 'unknown'}"
+        for name in sorted(providers)
+    )
+    print(
+        f"[remix-review] disclosure providers={','.join(sorted(providers))} "
+        "read_scope=detached exact-head review checkout, complete change manifest, and patch "
+        f"web_search=general-knowledge queries may leave the host "
+        f"retained={run_dir / 'result.json'} accounts={accounts}",
+        file=sys.stderr,
+        flush=True,
+    )
+    _warn_missing_sdk_sources()
+
+
 def scope(arguments) -> dict:
     """Resolve the exact review range and count its changes, without starting a review.
 
@@ -1562,6 +1576,8 @@ def _mark_stale(snapshot: dict, heartbeat_path: Path) -> dict:
 def _run(context: RunContext) -> dict:
     if context.review_mode == "feedback":
         return _run_feedback(context)
+    context.interaction_units, interaction_gaps = plan_interaction_units(context.changes)
+    context.evidence_gaps += interaction_gaps
     packets = _initial_packets(context)
     _verify_rule_coverage(packets, _applicable_rules(context))
     # The plan is frozen here: the progress fraction counts against these identifiers. There is
@@ -2025,7 +2041,6 @@ def _persist_finished_result(context: RunContext, result: dict) -> dict:
 def _finish(context: RunContext) -> dict:
     """Persist and return the canonical review result."""
     _record_final_checkout_failure(context)
-    candidates = [candidate for receipt in context.receipts for candidate in receipt.get("candidates", [])]
     synthesis = next(
         (receipt for receipt in reversed(context.receipts) if receipt.get("phase") == "final-synthesis"), {}
     )
@@ -2055,14 +2070,6 @@ def _finish(context: RunContext) -> dict:
             # structural gate at publication so no alternate caller or corrupt retained receipt
             # can turn malformed output into findings, a scorecard, or a verdict.
             assessment_error = str(error)
-    if not context.verification_packets:
-        verification_status = "skipped"
-    elif any(failure.lane == VERIFICATION_LANE for failure in context.failures):
-        verification_status = "failed"
-    elif context.verification_accounting.get("unverified") or context.verification_accounting.get("rejected"):
-        verification_status = "incomplete"
-    else:
-        verification_status = "complete"
     dispositions = context.verification_merged or {}
     # Materialize after the reconcilers above have run: one validated cause group becomes one
     # production-primary finding, with its other manifestations retained as supporting evidence.
@@ -2077,18 +2084,7 @@ def _finish(context: RunContext) -> dict:
                 score_basis=context.score_basis,
                 exempt_finding_ids=[record["finding_id"] for record in score_exemptions],
                 previous_scorecard=_previous_scorecard(context.previous_result),
-                comparison_reason=(
-                    "assessment_changed"
-                    if context.previous_result is not None
-                    and (
-                        context.previous_result["assessment_policy_hash"] != context.assessment_policy_hash
-                        or context.previous_result["rules_hash"] != context.rules_hash
-                        or context.previous_result["rubric_hash"] != context.rubric_hash
-                        or context.previous_result["validation_level"] != "default"
-                        or context.previous_result["scorecard"]["basis"]["formula"] != SCORE_FORMULA_VERSION
-                    )
-                    else None
-                ),
+                comparison_reason=_score_comparison_reason(context),
             )
         except AssessmentError as error:
             assessment_error = str(error)
@@ -2099,33 +2095,6 @@ def _finish(context: RunContext) -> dict:
         if assessment_error is not None or any(failure.lane == SYNTHESIS_LANE for failure in context.failures)
         else ("complete" if synthesis else "incomplete")
     )
-    # Disagreement is data: a candidate the verifier refuted but the verdict kept, or one the
-    # verifier upheld but the verdict dropped, stays visible with both positions.
-    open_disagreements = []
-    if synthesis:
-        # Kept means present in the verdict: the finding's own identifier, or — for a merged
-        # finding — any identifier in its source list. Without the union, every upheld source
-        # of a kept merge would report dropped, a false entry on the surface a reviewer reads
-        # for what needs judgement.
-        final_ids = {
-            str(candidate_id)
-            for group in synthesis.get("cause_groups") or ()
-            for candidate_id in (
-                group.get("primary_candidate_id"),
-                *(group.get("supporting_candidate_ids") or ()),
-            )
-            if candidate_id is not None
-        }
-        for finding in findings or ():
-            final_ids.update(str(source) for source in finding.get("source_candidate_ids") or ())
-        for candidate_id, record in sorted(dispositions.items()):
-            if record.get("ownership") in ("pre_existing", "uncertain"):
-                continue
-            kept = candidate_id in final_ids
-            if record["disposition"] == "refuted" and kept:
-                open_disagreements.append({"candidate_id": candidate_id, "verdict": "kept", **record})
-            elif record["disposition"] == "upheld" and not kept:
-                open_disagreements.append({"candidate_id": candidate_id, "verdict": "dropped", **record})
     reviewed = (
         not context.failures
         and synthesis_status == "complete"
@@ -2141,12 +2110,6 @@ def _finish(context: RunContext) -> dict:
     cleanup_errors = _cleanup_transient(context.run_dir) if reviewed else ()
     gaps.extend(f"Cleanup failed: {error}" for error in cleanup_errors)
     complete = reviewed and not cleanup_errors
-    total_prompt_bytes = sum(timing.prompt_bytes for timing in context.worker_timings)
-    summed_tokens: dict[str, int] = {}
-    for timing in context.worker_timings:
-        for key, value in timing.tokens.items():
-            if isinstance(value, int):
-                summed_tokens[key] = summed_tokens.get(key, 0) + value
     applicable = _applicable_rules(context)
     registry_ids = [rule.id for rule in context.rules]
     applicable_ids = {rule.id for rule in applicable}
@@ -2230,14 +2193,16 @@ def _finish(context: RunContext) -> dict:
         },
         "verification": {
             "model": context.verify_model,
-            "status": verification_status,
+            "status": _verification_status(context),
             # Disposition accounting: `in = verified + unverified`; `rejected` stands alone.
             # Empty when the stage did not run.
             "accounting": context.verification_accounting,
             "dispositions": [
                 {"candidate_id": candidate_id, **record} for candidate_id, record in sorted(dispositions.items())
             ],
-            "open_disagreements": open_disagreements,
+            "open_disagreements": _open_disagreements(
+                synthesis, findings, dispositions, _synthesis_candidates(context)
+            ),
         },
         # Only a structurally complete final assessment can publish actionable findings. Raw
         # candidates remain in receipts for diagnostics; they never masquerade as validated bugs.
@@ -2260,19 +2225,104 @@ def _finish(context: RunContext) -> dict:
             "unevaluated_groups": unevaluated_groups,
             "verified_with_gaps": verified_with_gaps_ids,
         },
-        "coverage": {
-            "files": len(context.files),
-            "changes": len(context.changes),
-            "receipts": len(context.receipts),
-            "expected_receipts": sum(context.expected_receipts.values()),
-            "candidates": len(candidates),
-            "worker_seconds": round(sum(timing.duration_seconds for timing in context.worker_timings), 1),
-            "prompt_bytes": total_prompt_bytes,
-            "tokens": summed_tokens,
-        },
+        "coverage": _review_coverage(context, packets),
         "provenance": {"result": str(context.run_dir / "result.json")},
     }
     return _persist_finished_result(context, result_payload)
+
+
+def _verification_status(context: RunContext) -> str:
+    """Return the status of the verification stage."""
+    if not context.verification_packets:
+        return "skipped"
+    if any(failure.lane == VERIFICATION_LANE for failure in context.failures):
+        return "failed"
+    if context.verification_accounting.get("unverified") or context.verification_accounting.get("rejected"):
+        return "incomplete"
+    return "complete"
+
+
+def _score_comparison_reason(context: RunContext) -> str | None:
+    """Tell why the scorecard cannot be compared with the previous result, if it cannot."""
+    previous = context.previous_result
+    if previous is not None and (
+        previous["assessment_policy_hash"] != context.assessment_policy_hash
+        or previous["rules_hash"] != context.rules_hash
+        or previous["rubric_hash"] != context.rubric_hash
+        or previous["validation_level"] != "default"
+        or previous["scorecard"]["basis"]["formula"] != SCORE_FORMULA_VERSION
+    ):
+        return "assessment_changed"
+    return None
+
+
+def _open_disagreements(
+    synthesis: dict, findings: list[dict] | None, dispositions: dict, candidates: list[dict]
+) -> list[dict]:
+    """Return the verifier dispositions that the final verdict contradicts.
+
+    Disagreement is data: a candidate the verifier refuted but the verdict kept, or one the
+    verifier upheld but the verdict dropped, stays visible with both positions. Only the sources
+    of `candidates`, the input of final synthesis, can disagree: the host already reports a
+    candidate that it excluded before synthesis as a gap.
+    """
+    if not synthesis:
+        return []
+    sent_ids = {source for candidate in candidates for source in _candidate_sources(candidate)}
+    # Kept means present in the verdict: the finding's own identifier, or — for a merged
+    # finding — any identifier in its source list. Without the union, every upheld source
+    # of a kept merge would report dropped, a false entry on the surface a reviewer reads
+    # for what needs judgement.
+    final_ids = {
+        str(candidate_id)
+        for group in synthesis.get("cause_groups") or ()
+        for candidate_id in (
+            group.get("primary_candidate_id"),
+            *(group.get("supporting_candidate_ids") or ()),
+        )
+        if candidate_id is not None
+    }
+    for finding in findings or ():
+        final_ids.update(str(source) for source in finding.get("source_candidate_ids") or ())
+    disagreements = []
+    for candidate_id, record in sorted(dispositions.items()):
+        if candidate_id not in sent_ids or record.get("ownership") in ("pre_existing", "uncertain"):
+            continue
+        kept = candidate_id in final_ids
+        if record["disposition"] == "refuted" and kept:
+            disagreements.append({"candidate_id": candidate_id, "verdict": "kept", **record})
+        # The host, not the verdict, excludes an upheld claim that is not material.
+        elif record["disposition"] == "upheld" and not kept and record.get("materiality") == "material":
+            disagreements.append({"candidate_id": candidate_id, "verdict": "dropped", **record})
+    return disagreements
+
+
+def _review_coverage(context: RunContext, packets: list[ReviewPacket]) -> dict:
+    """Return the work counts of one full review from its planned packets."""
+    units = {unit.key: unit for packet in packets for unit in packet.interaction_units}
+    tokens: dict[str, int] = {}
+    for timing in context.worker_timings:
+        for key, value in timing.tokens.items():
+            if isinstance(value, int):
+                tokens[key] = tokens.get(key, 0) + value
+    gap_rule_checks = [
+        {"packet_id": receipt["packet_id"], "key": key}
+        for receipt in context.receipts
+        if receipt.get("phase") in ("file-review", "scope-review")
+        for key in receipt["rule_checks"]["gap"]
+    ]
+    return {
+        "files": len(context.files),
+        "changes": len(context.changes),
+        "receipts": len(context.receipts),
+        "expected_receipts": sum(context.expected_receipts.values()),
+        "candidates": sum(len(receipt.get("candidates", [])) for receipt in context.receipts),
+        "gap_rule_checks": sorted(gap_rule_checks, key=lambda record: (record["packet_id"], record["key"])),
+        "interaction_units": {"units": len(units), "links": sum(len(unit.links) for unit in units.values())},
+        "worker_seconds": round(sum(timing.duration_seconds for timing in context.worker_timings), 1),
+        "prompt_bytes": sum(timing.prompt_bytes for timing in context.worker_timings),
+        "tokens": tokens,
+    }
 
 
 def _finish_feedback(context: RunContext) -> dict:
@@ -2398,6 +2448,9 @@ def _finish_feedback(context: RunContext) -> dict:
             "receipts": len(context.receipts),
             "expected_receipts": len(context.verification_packets),
             "candidates": 0,
+            # Feedback runs verify prior findings only: no rule checks and no interaction units.
+            "gap_rule_checks": [],
+            "interaction_units": {"units": 0, "links": 0},
             "worker_seconds": round(sum(timing.duration_seconds for timing in context.worker_timings), 1),
             "prompt_bytes": total_prompt_bytes,
             "tokens": summed_tokens,
@@ -2426,10 +2479,13 @@ def _candidate_disposition(candidate: dict, dispositions: dict[str, dict]) -> di
     records = [record for source in source_ids if (record := dispositions.get(source)) is not None]
     positions = {record.get("disposition") for record in records}
     ownerships = {record.get("ownership") for record in records}
+    # Mixed materiality alone becomes uncertain materiality in the combination below, so refuted and pre-existing
+    # sources keep their own outcome.
     if len(records) != len(source_ids) or len(positions) != 1 or len(ownerships) != 1:
         return {
             "disposition": "uncertain",
             "ownership": "uncertain",
+            "materiality": "uncertain",
             "evidence": "The merged candidate's source verifications are mixed or incomplete.",
         }
     combined = None
@@ -2512,6 +2568,7 @@ def _combine_verification_records(left: dict | None, right: dict) -> dict:
         return right
     positions = {left.get("disposition"), right.get("disposition")}
     ownerships = {left.get("ownership"), right.get("ownership")}
+    materialities = {left.get("materiality"), right.get("materiality")}
     evidence = " | ".join(
         sorted(
             {
@@ -2537,17 +2594,20 @@ def _combine_verification_records(left: dict | None, right: dict) -> dict:
         else:
             history_conflict = True
     combined = {**left, "history_match": history_match, "history_conflict": history_conflict}
-    if len(positions) == 1 and len(ownerships) == 1:
+    if len(positions) == 1 and len(ownerships) == 1 and len(materialities) == 1:
         return {**combined, "evidence": evidence}
     conflicts = []
     if len(positions) != 1:
         conflicts.append("outcomes")
     if len(ownerships) != 1:
         conflicts.append("ownership classifications")
+    if len(materialities) != 1:
+        conflicts.append("materiality classifications")
     return {
         **combined,
         "disposition": left.get("disposition") if len(positions) == 1 else "uncertain",
         "ownership": left.get("ownership") if len(ownerships) == 1 else "uncertain",
+        "materiality": left.get("materiality") if len(materialities) == 1 else "uncertain",
         "evidence": f"Conflicting verifier {' and '.join(conflicts)} for the same candidate: {evidence}",
     }
 
@@ -2762,15 +2822,17 @@ def _synthesis_candidates(context: RunContext) -> list[dict]:
 
 def _admit_delta_owned_candidates(
     candidates: list[dict], dispositions: dict[str, dict]
-) -> tuple[list[dict], int, list[str]]:
-    """Return eligible candidates, the pre-existing count, and unconfirmed-candidate gaps.
+) -> tuple[list[dict], Counter[str], list[str]]:
+    """Return eligible candidates, the excluded counts by reason, and unconfirmed-candidate gaps.
 
     Correctness refutations remain in the final partition so its existing grounded-drop
     contract can account for them. Uncertain claims cannot influence findings or scores, but
-    their evidence remains visible. Missing or malformed source verification is still fatal.
+    their evidence remains visible. An upheld claim that is pre-existing or not material is
+    excluded and counted; its disposition stays in the result. Missing or malformed source
+    verification is still fatal.
     """
     admitted = []
-    excluded = 0
+    excluded: Counter[str] = Counter()
     gaps = []
     for candidate in candidates:
         candidate_id = str(candidate.get("candidate_id") or _candidate_id(candidate))
@@ -2783,11 +2845,20 @@ def _admit_delta_owned_candidates(
                 raise AssessmentError(f"candidate {source_id} has an invalid verifier outcome")
             if source_record.get("ownership") not in ("introduced_or_worsened", "pre_existing", "uncertain"):
                 raise AssessmentError(f"candidate {source_id} has invalid delta ownership")
+            if source_record.get("materiality") not in (*MATERIALITY_RESULTS, "uncertain"):
+                raise AssessmentError(f"candidate {source_id} has invalid materiality")
             if not isinstance(source_record.get("evidence"), str) or not source_record["evidence"].strip():
                 raise AssessmentError(f"candidate {source_id} has malformed verifier evidence")
         record = _candidate_disposition(candidate, dispositions)
         disposition = record["disposition"]
-        if disposition == "uncertain" or (disposition == "upheld" and record["ownership"] == "uncertain"):
+        # Materiality matters only for an upheld claim that the delta owns.
+        if disposition == "uncertain" or (
+            disposition == "upheld"
+            and (
+                record["ownership"] == "uncertain"
+                or (record["ownership"] == "introduced_or_worsened" and record["materiality"] == "uncertain")
+            )
+        ):
             evidence = " | ".join(dict.fromkeys(dispositions[source_id]["evidence"] for source_id in source_ids))
             gaps.append(
                 f"Unconfirmed candidate {candidate_id} ({candidate.get('title', '')}): {evidence} "
@@ -2800,11 +2871,12 @@ def _admit_delta_owned_candidates(
         if disposition == "refuted":
             admitted.append(candidate)
             continue
-        ownership = record.get("ownership")
-        if ownership == "pre_existing":
-            excluded += 1
-            continue
-        admitted.append(candidate)
+        if record["ownership"] == "pre_existing":
+            excluded["pre-existing"] += 1
+        elif record["materiality"] != "material":
+            excluded[record["materiality"].replace("_", "-")] += 1
+        else:
+            admitted.append(candidate)
     return admitted, excluded, gaps
 
 
@@ -2830,9 +2902,12 @@ def _prepare_synthesis_context(context: RunContext) -> bool:
         _fail_synthesis(context, "delta-ownership", str(error), "DELTA_OWNERSHIP")
         return False
     context.receipt_gaps.extend(unconfirmed_gaps)
+    reasons = ("pre-existing", "speculative", "negligible", "out-of-scope")
+    refuted = sum(_candidate_disposition(candidate, dispositions)["disposition"] == "refuted" for candidate in admitted)
     context.receipt_gaps.append(
-        f"Reviewed {len(context.files)} changed files; admitted {len(admitted)} delta-owned candidates; "
-        f"excluded {excluded} upheld pre-existing candidates."
+        f"Reviewed {len(context.files)} changed files; admitted {len(admitted) - refuted} delta-owned material "
+        f"candidates and {refuted} refuted candidates for grounded drops; "
+        f"excluded upheld candidates: {', '.join(f'{excluded[reason]} {reason}' for reason in reasons)}."
     )
     context.final_candidates = admitted
     final_disposition_ids = {
@@ -3518,6 +3593,8 @@ def _reconcile_verification(context: RunContext) -> None:
                 reject = f"{label} is not upheld, refuted, or uncertain"
             elif entry.get("ownership") not in ("introduced_or_worsened", "pre_existing", "uncertain"):
                 reject = f"{label} has no valid delta-ownership classification"
+            elif entry.get("materiality") not in MATERIALITY_RESULTS:
+                reject = f"{label} has no valid materiality classification"
             elif not isinstance(entry.get("evidence"), str) or not entry["evidence"].strip():
                 reject = f"{label} carries no evidence"
             else:
@@ -3535,6 +3612,7 @@ def _reconcile_verification(context: RunContext) -> None:
             claimed[entry["candidate_id"]] = {
                 "disposition": entry["disposition"],
                 "ownership": entry["ownership"],
+                "materiality": entry["materiality"],
                 "evidence": entry["evidence"],
                 "severity": candidate.get("severity"),
                 "title": candidate.get("title"),
@@ -3736,6 +3814,13 @@ def _is_file_packet_candidate(candidate: dict, receipts: list[dict]) -> bool:
     return False
 
 
+def _rule_check_ids(packet: ReviewPacket) -> list[str]:
+    """Return the ordered check keys the worker must account for."""
+    if packet.interaction_units:
+        return [unit.key for unit in packet.interaction_units]
+    return [rule.id for rule in packet.rules]
+
+
 def _initial_packets(context: RunContext) -> list[ReviewPacket]:
     """Create the scoped-mode packets: one per file group, plus the global-rule packets."""
     return _scoped_packets(context, _applicable_rules(context))
@@ -3759,6 +3844,17 @@ def _scoped_packets(context: RunContext, rules: tuple[Rule, ...]) -> list[Review
         for group in file_groups
         for chunk in rule_chunks
     ]
+    interaction_rule = next((rule for rule in global_rules if rule.id == INTERACTION_RULE_ID), None)
+    if interaction_rule is not None:
+        global_rules = tuple(rule for rule in global_rules if rule is not interaction_rule)
+        units = context.interaction_units
+        size = _INTERACTION_UNITS_PER_PACKET
+        groups = [units[start : start + size] for start in range(0, len(units), size)]
+        # Static imports do not show interactions through events, USD stage data, settings, or caches.
+        groups.append((InteractionUnit(SHARED_STATE_UNIT_ID, context.files),))
+        packets.extend(
+            _unit_packet(context, REVIEW_LANE, "scope-review", (interaction_rule,), group) for group in groups
+        )
     if global_rules:
         slots = max(1, limit - len(file_groups))
         categories = tuple(
@@ -3828,6 +3924,17 @@ def _packet(context: RunContext, lane: str, phase: str, path: str | None, rules:
     fingerprint = {file: context.file_hashes.get(file) for file in files}
     packet_id = canonical_hash([lane, phase, path, [rule.id for rule in rules], fingerprint])[:16]
     return ReviewPacket(f"{lane}-{phase}-{packet_id}", lane, phase, path, rules)
+
+
+def _unit_packet(
+    context: RunContext, lane: str, phase: str, rules: tuple[Rule, ...], units: tuple[InteractionUnit, ...]
+) -> ReviewPacket:
+    """Build one interaction packet that owns only the files of its units."""
+    paths = tuple(sorted({file for unit in units for file in unit.files}))
+    fingerprint = {file: context.file_hashes.get(file) for file in paths}
+    identity = [lane, phase, [rule.id for rule in rules], fingerprint, [unit.unit_id for unit in units]]
+    packet_id = canonical_hash(identity)[:16]
+    return ReviewPacket(f"{lane}-{phase}-{packet_id}", lane, phase, None, rules, paths=paths, interaction_units=units)
 
 
 def _scoped_packet(
@@ -3920,7 +4027,7 @@ def _packet_payload(context: RunContext, packet: ReviewPacket, contract: dict) -
     files = _packet_files(context, packet)
     owned = set(files)
     payload = {
-        "schema_version": 2 if packet.phase in ("verification", "final-synthesis") else 1,
+        "schema_version": receipt_schema_version(packet.phase),
         "packet_id": packet.packet_id,
         "lane": packet.lane,
         "phase": packet.phase,
@@ -3946,6 +4053,10 @@ def _packet_payload(context: RunContext, packet: ReviewPacket, contract: dict) -
             rules=[asdict(rule) for rule in packet.rules],
             forge_evidence=context.forge_evidence,
         )
+    if packet.phase in ("file-review", "scope-review"):
+        payload["rule_check_ids"] = _rule_check_ids(packet)
+        if packet.interaction_units:
+            payload["interaction_units"] = [asdict(unit) for unit in packet.interaction_units]
     if packet.phase == "provider-canary":
         payload["canary_artifact_path"] = str(context.canary_artifact_path)
     if packet.prior_error is not None:
@@ -4069,16 +4180,36 @@ def _worker_read_paths(
 
 # Reviewed code calls Kit SDK APIs (omni.usd, omni.kit.usd_undo, ...) whose sources live only in
 # the invoking workspace build. Workers read them to judge API contracts instead of guessing. The
-# review checkout never supplies them, and a missing build simply adds no roots.
+# review checkout never supplies them, and a missing, empty, or unreadable build folder adds no root.
+_SDK_BUILD_DIR = REPO_ROOT / "_build" / f"{'windows' if sys.platform == 'win32' else 'linux'}-x86_64" / "release"
+
+
+def _has_entries(path: Path) -> bool:
+    """Tell whether a folder lists at least one entry. A missing or unreadable folder has none."""
+    try:
+        return any(path.iterdir())
+    except OSError:
+        return False
+
+
 _SDK_READ_ROOTS = tuple(
     path.resolve()
-    for path in (
-        REPO_ROOT / "_build" / "windows-x86_64" / "release" / "extscache",
-        REPO_ROOT / "_build" / "windows-x86_64" / "release" / "kit" / "exts",
-        REPO_ROOT / "_build" / "windows-x86_64" / "release" / "kit" / "extscore",
-    )
-    if path.is_dir()
+    for path in (_SDK_BUILD_DIR / "extscache", _SDK_BUILD_DIR / "kit" / "exts", _SDK_BUILD_DIR / "kit" / "extscore")
+    if _has_entries(path)
 )
+
+
+def _warn_missing_sdk_sources() -> None:
+    """Tell the user that workers cannot check Kit and USD API contracts without a release build."""
+    if len(_SDK_READ_ROOTS) == 3:
+        return
+    build = "build.bat -r" if sys.platform == "win32" else "./build.sh -r"
+    print(
+        f"[remix-review] warning: Kit SDK sources are missing or empty under {_SDK_BUILD_DIR}; workers cannot "
+        f"check all Kit and USD API contracts. Run {build} in this checkout first.",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 # Worker timeout scaling, chosen from a measured full-scale run of this merge request (39 files,
@@ -4089,9 +4220,8 @@ _SDK_READ_ROOTS = tuple(
 _WORKER_TIMEOUT_BASE_SECONDS = 600.0
 _WORKER_TIMEOUT_PER_KB_SECONDS = 2.0
 _SYNTHESIS_TIMEOUT_FLOOR_SECONDS = 900.0
-# A whole-change (J) packet reads every changed file and reasons across them at a higher effort.
-# Measured: J01 alone needs more than the 673s that a 37KB prompt earns from the scaling above,
-# and one rule cannot be split further, so without a floor the packet fails the whole run.
+# Holistic packets reason across files at higher effort. One J01 packet took more than the 673s
+# that its 37KB prompt would receive under the standard timeout.
 _HOLISTIC_TIMEOUT_FLOOR_SECONDS = 1500.0
 
 
@@ -4103,10 +4233,8 @@ def _scaled_timeout(prompt_bytes: float) -> float:
 def _worker_timeout(packet: ReviewPacket, prompt_bytes: int) -> float:
     """Return the worker timeout for one packet, scaled to its prompt size.
 
-    A single synthesis pass carries every receipt and produces the verdict, so it gets a floor
-    above the measured 562-second file-worker maximum, plus headroom for its larger prompt. A
-    whole-change packet gets its own floor: it reads every changed file, and its smallest form is
-    one rule, so a timeout leaves nothing left to split.
+    Synthesis and holistic packets have separate timeout floors because each can need more time
+    than prompt size alone permits.
     """
     scaled = _scaled_timeout(prompt_bytes)
     if packet.phase == "final-synthesis":
@@ -4374,7 +4502,7 @@ def _abort_moving_snapshot(context: RunContext, packet: ReviewPacket, changed_pa
 
 
 def _is_holistic(packet: ReviewPacket) -> bool:
-    """Return whether this packet carries the whole-change (J) rules."""
+    """Return whether this packet carries rules from the holistic category."""
     return packet.phase == "scope-review" and any(rule.category == "J" for rule in packet.rules)
 
 
@@ -4614,6 +4742,7 @@ def _handle_completion(
                 delta_index=context.delta_index,
                 forge_rule_ids=_forge_rule_ids(context),
             )
+            _validate_rule_checks(packet, receipt)
         except AssessmentError as error:
             rejection = str(error)
     if rejection is None and packet.phase == "synthesis-compaction":
@@ -4710,6 +4839,10 @@ def _fatal_receipt_error(context: RunContext, packet: ReviewPacket, receipt: dic
             return f"receipt {name} {value!r} does not match packet {expected!r}"
     if packet.phase == "provider-canary" and receipt.get("notes") != context.canary_challenge:
         return "provider canary did not prove an exact-head checkout read"
+    if packet.phase in ("file-review", "scope-review"):
+        gaps = receipt.get("gaps", [])
+        if not isinstance(gaps, list) or any(not isinstance(gap, str) for gap in gaps):
+            return "review receipt gaps must be an array of strings"
     if packet.phase == "verification":
         if packet.candidates and packet.feedback_findings:
             return "a verification packet cannot own candidates and feedback findings together"
@@ -4818,6 +4951,7 @@ def _salvage_receipt(packet: ReviewPacket, receipt: dict) -> tuple[dict, list[st
     if advisory_ids and packet.phase in ("file-review", "scope-review") and isinstance(cleaned.get("candidates"), list):
         candidates = []
         gaps = list(cleaned.get("gaps") or ())
+        converted: set[str] = set()
         for candidate in cleaned["candidates"]:
             rule_ids = candidate.get("rule_ids") if isinstance(candidate, dict) else None
             if (
@@ -4835,12 +4969,118 @@ def _salvage_receipt(packet: ReviewPacket, receipt: dict) -> tuple[dict, list[st
                     f"MR advisory ({', '.join(sorted(set(rule_ids)))}): "
                     f"{details or 'Uncertain: the worker supplied no usable description evidence.'}"
                 )
+                converted.update(rule_ids)
             else:
                 candidates.append(candidate)
         cleaned["candidates"] = candidates
         cleaned["gaps"] = gaps
+        checks = cleaned.get("rule_checks")
+        # Malformed checks stay unchanged so that _validate_rule_checks rejects them.
+        if (
+            converted
+            and isinstance(checks, dict)
+            and all(isinstance(keys, list) and all(isinstance(key, str) for key in keys) for keys in checks.values())
+        ):
+            # The host moved these advisories into gaps, so their check result is a gap.
+            moved = {key for keys in checks.values() for key in keys if key in converted}
+            cleaned["rule_checks"] = {
+                result: [key for key in keys if key not in moved] for result, keys in checks.items()
+            }
+            if "gap" in cleaned["rule_checks"]:
+                cleaned["rule_checks"]["gap"].extend(sorted(moved))
 
     return cleaned, notes
+
+
+def _validate_rule_checks(packet: ReviewPacket, receipt: dict) -> None:
+    """Require a complete check partition that agrees with validated candidates and gaps."""
+    checks = receipt.get("rule_checks")
+    if not isinstance(checks, dict) or set(checks) != set(RULE_CHECK_RESULTS):
+        raise AssessmentError(f"rule_checks must be an object with exactly these results: {RULE_CHECK_RESULTS}")
+    for result, keys in checks.items():
+        if not isinstance(keys, list) or any(not isinstance(key, str) for key in keys):
+            raise AssessmentError(f"rule_checks.{result} must be an array of strings")
+
+    expected = {key: key.partition("@")[0] for key in _rule_check_ids(packet)}
+    counts = Counter(key for keys in checks.values() for key in keys)
+    problems = [
+        f"{problem} keys: {sorted(keys)}"
+        for problem, keys in (
+            ("missing", expected.keys() - counts.keys()),
+            ("extra", counts.keys() - expected.keys()),
+            ("duplicate", {key for key, count in counts.items() if count > 1}),
+        )
+        if keys
+    ]
+    if problems:
+        raise AssessmentError(f"rule_checks partition is invalid: {', '.join(problems)}")
+
+    findings = {expected[key] for key in checks["finding"]}
+    advisory_findings = sorted(rule.id for rule in packet.rules if rule.advisory and rule.id in findings)
+    if advisory_findings:
+        raise AssessmentError(f"rule_checks cannot mark advisory rules as finding: {advisory_findings}")
+    candidate_rules = {rule_id for candidate in receipt["candidates"] for rule_id in candidate["rule_ids"]}
+    if missing_findings := candidate_rules - findings:
+        raise AssessmentError(f"rule_checks must mark candidate rules as finding: {sorted(missing_findings)}")
+    if unsupported_findings := [key for key in checks["finding"] if expected[key] not in candidate_rules]:
+        raise AssessmentError(f"rule_checks finding keys without a candidate: {sorted(unsupported_findings)}")
+
+    # A file can belong to more than one unit, so a location alone does not identify the unit: each J01 candidate
+    # names the unit keys it supports, and each named unit needs a location of that candidate and a finding result.
+    unit_files = {unit.key: set(unit.files) for unit in packet.interaction_units}
+    claimed_units: set[str] = set()
+    for candidate in receipt["candidates"]:
+        if not unit_files or INTERACTION_RULE_ID not in candidate["rule_ids"]:
+            continue
+        claimed = _rule_check_keys(candidate.get("evidence")) & unit_files.keys()
+        paths = {location["path"] for location in candidate["locations"]}
+        if not claimed:
+            raise AssessmentError("each J01 candidate must name the unit keys it supports in its evidence")
+        if unsupported := sorted(key for key in claimed if key not in checks["finding"] or not paths & unit_files[key]):
+            raise AssessmentError(
+                f"J01 candidate names unit keys that are not marked as finding or have no candidate location in "
+                f"the unit: {unsupported}"
+            )
+        claimed_units |= claimed
+    if unclaimed := sorted(key for key in checks["finding"] if key in unit_files and key not in claimed_units):
+        raise AssessmentError(f"rule_checks unit keys without a J01 candidate that names the key: {unclaimed}")
+
+    gaps = receipt.get("gaps", ())
+    named_keys = set().union(*(_rule_check_keys(gap) for gap in gaps))
+    if missing_gaps := sorted(set(checks["gap"]) - named_keys):
+        raise AssessmentError(f"rule_checks gap keys need a gaps entry that names the key: {missing_gaps}")
+    # A check that a gap limits cannot look complete. A finding keeps its result because its candidate shows the rule.
+    limited_keys = set().union(*(_gap_limited_keys(gap) for gap in gaps))
+    if hidden := sorted(limited_keys & {*checks["pass"], *checks["not_applicable"]}):
+        raise AssessmentError(
+            f"rule_checks must mark keys that a gap leads with as gap, not pass or not_applicable: {hidden}"
+        )
+
+
+# A rule-check key is a rule ID with an optional interaction unit, such as `B03` or `J01@u2`, written as its own word.
+_KEY_PATTERN = r"[A-Z][0-9]{2,}(?:@\w+)?"
+_RULE_CHECK_KEY = re.compile(rf"(?<![\w@]){_KEY_PATTERN}(?![\w@])")
+_LEADING_RULE_CHECK_KEYS = re.compile(rf"\s*{_KEY_PATTERN}(?:\s*(?:,|and)\s*{_KEY_PATTERN})*(?![\w@])")
+
+
+def _rule_check_keys(text: object) -> set[str]:
+    """Return the exact rule-check keys that one receipt text names."""
+    return set(_RULE_CHECK_KEY.findall(text)) if isinstance(text, str) else set()
+
+
+def _gap_limited_keys(gap: object) -> set[str]:
+    """Return the keys that a gap leads with, ignoring keys that its explanation only quotes.
+
+    The label before the first colon names them, as in `B03: ...` or `MR advisory (I02): ...`. When the label names no
+    key, as in `Incomplete info: H12. ...`, the keys that start the text after it are the ones the gap limits.
+    """
+    label, colon, rest = gap.partition(":") if isinstance(gap, str) else ("", "", "")
+    if not colon:
+        return set()
+    if keys := _rule_check_keys(label):
+        return keys
+    leading = _LEADING_RULE_CHECK_KEYS.match(rest)
+    return _rule_check_keys(leading.group()) if leading else set()
 
 
 def _complete_final_partition(context: RunContext, receipt: dict) -> dict:
@@ -4870,16 +5110,24 @@ def _complete_final_partition(context: RunContext, receipt: dict) -> dict:
 def _split_timed_out_packet(context: RunContext, packet: ReviewPacket) -> list[ReviewPacket]:
     """Split one timed-out packet into smaller parts that cover exactly the same work.
 
-    A compaction packet bisects its ordered candidate tuple. Otherwise a multi-file packet
-    becomes one packet per file, and a single-file or whole-scope packet splits its rules into
-    two near-equal groups. Every split strictly shrinks the parts. Final synthesis and the canary
-    carry no splittable work and return nothing.
+    Compaction and interaction packets split their candidates or units into two groups.
+    Other packets split by file first and then by rule. Final synthesis and canary packets do
+    not split.
     """
     if packet.phase == "synthesis-compaction" and len(packet.candidates) > 1:
         midpoint = -(-len(packet.candidates) // 2)
         return [
             _shard_packet(context, packet.lane, packet.phase, list(candidates))
             for candidates in (packet.candidates[:midpoint], packet.candidates[midpoint:])
+        ]
+    if packet.interaction_units:
+        # One unit is the smallest interaction packet: splitting its files would lose the unit's links.
+        if len(packet.interaction_units) == 1:
+            return []
+        midpoint = -(-len(packet.interaction_units) // 2)
+        return [
+            _unit_packet(context, packet.lane, packet.phase, packet.rules, units)
+            for units in (packet.interaction_units[:midpoint], packet.interaction_units[midpoint:])
         ]
     if len(packet.paths) > 1:
         return [_scoped_packet(context, packet.lane, packet.phase, (path,), packet.rules) for path in packet.paths]
@@ -4894,13 +5142,17 @@ def _split_timed_out_packet(context: RunContext, packet: ReviewPacket) -> list[R
 
 
 def _split_conserves_work(context: RunContext, packet: ReviewPacket, parts: list[ReviewPacket]) -> tuple[bool, str]:
-    """Check that the parts of a split cover exactly the packet's rules and files."""
+    """Check that the parts cover the same candidates, interaction units, or rule-file pairs."""
     if packet.phase == "synthesis-compaction":
         parent_ids = [_synthesis_candidate_id(candidate) for candidate in packet.candidates]
         child_ids = [_synthesis_candidate_id(candidate) for part in parts for candidate in part.candidates]
         if parent_ids != child_ids:
             return False, "the parts changed the ordered candidate-ID sequence"
         return True, ""
+    if packet.interaction_units:
+        units = tuple(unit for part in parts for unit in part.interaction_units)
+        if units != packet.interaction_units:
+            return False, "the parts changed the ordered interaction units"
     parent_pairs = {(rule.id, path) for rule in packet.rules for path in _packet_files(context, packet)}
     child_pairs = {(rule.id, path) for part in parts for rule in part.rules for path in _packet_files(context, part)}
     if parent_pairs != child_pairs:

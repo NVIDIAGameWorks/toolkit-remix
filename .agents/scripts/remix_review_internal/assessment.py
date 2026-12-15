@@ -37,6 +37,7 @@ from .rules import (
 __all__ = [
     "SCORE_CATEGORIES",
     "AssessmentError",
+    "is_test_path",
     "materialize_feedback_adjudication",
     "materialize_findings",
     "materialize_scorecard",
@@ -980,6 +981,8 @@ def validate_final_receipt(
         disposition = verification_dispositions.get(primary)
         if not isinstance(disposition, dict) or disposition.get("ownership") != "introduced_or_worsened":
             raise AssessmentError(f"cause group primary {primary} lacks introduced-or-worsened verification ownership")
+        if disposition.get("disposition") == "upheld" and disposition.get("materiality") != "material":
+            raise AssessmentError(f"cause group primary {primary} lacks material verification")
 
     verdict = normalized.get("verdict")
     if verdict not in ("CLEAN", "CHANGES_REQUIRED"):
@@ -1049,7 +1052,7 @@ def _source_ids(candidate: dict) -> list[str]:
     )
 
 
-def _is_test_path(value: str) -> bool:
+def is_test_path(value: str) -> bool:
     """Tell whether one repository-relative path is conventionally test-owned."""
     path = PurePosixPath(value.replace("\\", "/"))
     components = {part.casefold() for part in path.parts[:-1]}
@@ -1066,7 +1069,7 @@ def _production_location(candidate: dict) -> dict | None:
             if isinstance(location, dict)
             and isinstance(location.get("path"), str)
             and location["path"]
-            and not _is_test_path(location["path"])
+            and not is_test_path(location["path"])
         ),
         None,
     )
@@ -1079,7 +1082,7 @@ def _is_test_candidate(candidate: dict) -> bool:
         for location in candidate.get("locations") or ()
         if isinstance(location, dict) and isinstance(location.get("path"), str) and location["path"]
     ]
-    return bool(paths) and all(_is_test_path(path) for path in paths)
+    return bool(paths) and all(is_test_path(path) for path in paths)
 
 
 def _manifestations(candidate: dict, sources: dict[str, dict]) -> list[dict]:
