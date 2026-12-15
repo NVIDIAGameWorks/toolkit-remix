@@ -39,7 +39,13 @@ _CAPTURE_VALIDATION_MAX_WORKERS = 10
 
 
 class Setup:
-    def __init__(self, context_name: str):
+    def __init__(self, context_name: str, *, notify_capture_imported: bool = True):
+        """Manage captures and optionally notify global listeners after capture reconciliation.
+
+        Args:
+            context_name: USD context containing the project.
+            notify_capture_imported: Whether this instance publishes capture-import notifications.
+        """
         self._default_attr = {
             "_layer_manager": None,
             "_subscription_stage_event": None,
@@ -47,6 +53,7 @@ class Setup:
         for attr, value in self._default_attr.items():
             setattr(self, attr, value)
         self.__directory = None
+        self._notify_capture_imported = notify_capture_imported
         self._context = omni.usd.get_context(context_name)
         self._layer_manager = _LayerManagerCore(context_name=context_name)
 
@@ -67,14 +74,17 @@ class Setup:
             time_codes = stage_source.GetTimeCodesPerSecond()
             stage_destination.SetTimeCodesPerSecond(time_codes)
 
-    def __capture_layer_loaded(self) -> None:
-        """Reconcile the newly loaded capture, then tell subscribers about it.
+    def refresh_capture(self) -> None:
+        """Reconcile the loaded capture before notifying subscribers.
 
         Reconciling first means every subscriber reacts to a stage whose Remix config already
         reflects the capture that was just loaded.
         """
         self._publish_remix_config()
-        _get_event_manager_instance().call_global_custom_event(constants.GlobalEventNames.CAPTURE_LAYER_IMPORTED.value)
+        if self._notify_capture_imported:
+            _get_event_manager_instance().call_global_custom_event(
+                constants.GlobalEventNames.CAPTURE_LAYER_IMPORTED.value
+            )
 
     def _publish_remix_config(self) -> None:
         """Republish a pre-namespace capture's Remix config under the `remix` namespace.
@@ -169,7 +179,7 @@ class Setup:
             layer_path = capture_layer.realPath or capture_layer.identifier
             self.__directory = omni.client.normalize_url(layer_path).rsplit("/", 1)[0]
 
-            self.__capture_layer_loaded()
+            self.refresh_capture()
         else:
             # Capture layer may have already been removed by validate_project.
             # Derive the expected captures directory from the project structure so the capture
@@ -202,7 +212,7 @@ class Setup:
                 do_undo=do_undo,
             )
             self._layer_manager.lock_layers_of_type(LayerType.capture, do_undo=do_undo)
-        self.__capture_layer_loaded()
+        self.refresh_capture()
 
     def set_directory(self, path: str):
         self.__directory = path

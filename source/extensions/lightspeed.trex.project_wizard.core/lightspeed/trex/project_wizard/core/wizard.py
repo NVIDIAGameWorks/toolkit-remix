@@ -142,7 +142,7 @@ class ProjectWizardCore:
 
             self._log_info("Setup core and validated schema")
             layer_manager = _LayerManager(self.CONTEXT_NAME)
-            capture_core = _CaptureCore(self.CONTEXT_NAME)
+            capture_core = _CaptureCore(self.CONTEXT_NAME, notify_capture_imported=False)
             replacement_core = _ReplacementCore(self.CONTEXT_NAME)
             model = _ProjectWizardSchema(**schema)
             self._on_run_progress(20)

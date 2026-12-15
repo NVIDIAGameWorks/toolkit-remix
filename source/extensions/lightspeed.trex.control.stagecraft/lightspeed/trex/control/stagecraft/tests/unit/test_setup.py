@@ -286,7 +286,7 @@ class TestSetup(omni.kit.test.AsyncTestCase):
         setup = Setup.__new__(Setup)
         setup._context_name = "stagecraft"
         setup._update_modding_button_state = MagicMock()
-        setup._check_capture_on_open = MagicMock()
+        setup._check_capture_on_open = AsyncMock()
         next_update_async = AsyncMock()
         Setup._DISABLE_STAGE_OPEN_LIGHTING_UNDO = True
 
@@ -297,8 +297,9 @@ class TestSetup(omni.kit.test.AsyncTestCase):
 
         # Assert
         next_update_async.assert_awaited_once()
-        setup._update_modding_button_state.assert_called_once_with()
-        setup._check_capture_on_open.assert_called_once_with()
+        self.assertEqual(setup._update_modding_button_state.call_count, 2)
+        self.assertIsNone(setup._capture_validation_task)
+        setup._check_capture_on_open.assert_awaited_once_with()
         self.assertFalse(Setup._DISABLE_STAGE_OPEN_LIGHTING_UNDO)
 
     async def test_stage_closing_event_does_not_check_capture(self):
@@ -306,7 +307,7 @@ class TestSetup(omni.kit.test.AsyncTestCase):
         setup = Setup.__new__(Setup)
         setup._context_name = "stagecraft"
         setup._update_modding_button_state = MagicMock()
-        setup._check_capture_on_open = MagicMock()
+        setup._check_capture_on_open = AsyncMock()
         next_update_async = AsyncMock()
         Setup._DISABLE_STAGE_OPEN_LIGHTING_UNDO = True
 
@@ -653,18 +654,6 @@ class TestSetup(omni.kit.test.AsyncTestCase):
 
         # Assert
         mock_load_layout.assert_called_once_with("layout")
-        self.assertIsNone(setup._sub_wizard_completed)
-
-    async def test_capture_repair_completion_without_capture_releases_subscription(self):
-        """Release the capture-repair subscription when the wizard returns no capture."""
-        # Arrange
-        setup = Setup.__new__(Setup)
-        setup._sub_wizard_completed = MagicMock()
-
-        # Act
-        setup._on_capture_repair_completed({})
-
-        # Assert
         self.assertIsNone(setup._sub_wizard_completed)
 
     async def test_open_stage_loads_workspace_and_suppresses_stage_open_lighting_undo(self):

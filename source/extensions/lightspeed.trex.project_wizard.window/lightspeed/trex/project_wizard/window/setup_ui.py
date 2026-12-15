@@ -361,14 +361,19 @@ class ProjectWizardBase(abc.ABC):
             return False
         return Path(root_layer.realPath).resolve() == Path(str(project_file)).resolve()
 
-    def create_wizard_window(self):
-        """Create the modal wizard and subscribe its completion lifecycle."""
+    def create_wizard_window(self, flags: int = ui.WINDOW_FLAGS_NONE):
+        """Create the modal wizard and subscribe its completion lifecycle.
+
+        Args:
+            flags: Additional native window flags for the owning workflow.
+        """
         self._wizard_window = _WizardWindow(
             _WizardModel(self._start_page),
             title="RTX Remix Project Wizard",
             width=self._width,
             height=self._height,
-            flags=ui.WINDOW_FLAGS_MODAL
+            flags=flags
+            | ui.WINDOW_FLAGS_MODAL
             | ui.WINDOW_FLAGS_NO_DOCKING
             | ui.WINDOW_FLAGS_NO_COLLAPSE
             | ui.WINDOW_FLAGS_NO_SCROLLBAR
@@ -396,6 +401,19 @@ class ProjectWizardBase(abc.ABC):
         Called when the wizard is completed.
         """
         return _EventSubscription(self.__on_wizard_completed, function)
+
+    def subscribe_wizard_cancelled(self, function):
+        """Subscribe to the existing wizard Cancel action.
+
+        Args:
+            function: Callback invoked when the user presses Cancel.
+
+        Returns:
+            Subscription retained by the caller for the duration of the workflow.
+        """
+        if not self._wizard_window:
+            self.create_wizard_window()
+        return self._wizard_window.widget.subscribe_wizard_cancelled(function)
 
     def set_payload(self, payload: dict):
         self._payload = payload
