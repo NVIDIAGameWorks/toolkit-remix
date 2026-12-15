@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.1.8]
+### Fixed
+- Keep temporary capture imports local to project preparation until StageCraft reconciles the live capture.
+
 ## [2.1.7]
 ### Fixed
 - Reported existing-project capture progress throughout stage loading, capture insertion, and saving.

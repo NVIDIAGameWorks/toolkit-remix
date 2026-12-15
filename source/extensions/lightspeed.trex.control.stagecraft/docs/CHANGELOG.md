@@ -1,6 +1,14 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.0.0]
+### Changed
+- Require a valid capture after project loading, reuse the Project Wizard for repair, and return Home when repair is cancelled.
+- Preserve dependency-rebuild consent, report storage and closure failures, and enable Modding after capture validation completes.
+- Keep dependency-consent test setup portable across symbolic links and Windows junctions.
+- Log unsuccessful project closure without showing an additional error dialog.
+- Queue capture revalidation after an unsuccessful close so repeated attempts cannot grow the validation stack.
+
 ## [1.9.4]
 ### Changed
 - Added workflow coverage for revealing the working layer on layout and Editor dock-tab returns without changing row selection.

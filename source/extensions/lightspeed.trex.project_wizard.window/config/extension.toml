@@ -1,7 +1,7 @@
 [package]
 kit_sdk_version = "110.*"
 # Semantic Versionning is used: https://semver.org/
-version = "2.2.6"
+version = "2.3.0"
 
 # Lists people or organizations that are considered the "authors" of the package.
 authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
@@ -23,7 +23,7 @@ changelog = "docs/CHANGELOG.md"
 
 [dependencies]
 "omni.flux.utils.dialog" = {}
-"lightspeed.trex.project_wizard.core" = {}
+"lightspeed.trex.project_wizard.core" = {version = "^2.1.8"}
 "lightspeed.trex.project_wizard.start_page.widget" = {}
 "lightspeed.trex.project_wizard.open_project_page.widget" = {}
 "lightspeed.trex.utils.widget" = {}

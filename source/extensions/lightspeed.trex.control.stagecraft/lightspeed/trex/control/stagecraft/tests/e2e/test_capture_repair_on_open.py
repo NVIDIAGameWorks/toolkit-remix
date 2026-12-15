@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+import asyncio
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,96 +24,242 @@ from unittest.mock import patch
 import omni.client
 import omni.ui as ui
 import omni.usd
-from lightspeed.common.constants import GlobalEventNames
+from carb.input import KeyboardInput
+from carb.settings import get_settings
+from lightspeed.common.constants import (
+    CAPTURED_REMIX_CONFIG_ATTR,
+    CAPTURED_REMIX_CONFIG_LEGACY_ATTR,
+    CAPTURED_REMIX_SETTINGS,
+    GlobalEventNames,
+    LayoutFiles,
+    WindowNames,
+)
 from lightspeed.common.constants import REMIX_CAPTURE_FOLDER as _REMIX_CAPTURE_FOLDER
 from lightspeed.common.constants import REMIX_DEPENDENCIES_FOLDER as _REMIX_DEPENDENCIES_FOLDER
 from lightspeed.common.constants import REMIX_FOLDER as _REMIX_FOLDER
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
 from lightspeed.trex.contexts.setup import Contexts as _Contexts
+from lightspeed.trex.project_wizard.window import extension as _project_wizard_extension
+from lightspeed.trex.utils.widget.quicklayout import load_layout as _load_layout
 from omni.flux.utils.common.symlink import create_folder_symlinks as _create_folder_symlinks
+from omni.flux.utils.widget.file_pickers import LAST_SELECTED_DIRECTORY_SETTING as _LAST_SELECTED_DIRECTORY_SETTING
+from omni.flux.utils.widget.file_pickers import destroy_file_picker as _destroy_file_picker
+from omni.flux.utils.widget.resources import get_quicklayout_config as _get_quicklayout_config
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.widget.prompt import PromptManager
-from pxr import Sdf
+from pxr import Sdf, Usd
 
 _CAPTURE_NAME = "capture.usda"
 _SECOND_CAPTURE_NAME = "capture_2.usda"
 _INVALID_DEPS_DIALOG_TITLE = "Invalid Project Dependencies"
 _PROJECT_WIZARD_TITLE = "RTX Remix Project Wizard"
+_OPEN_PROJECT_PICKER_TITLE = "Open an RTX Remix project"
+_MISSING_CAPTURE_PATH = "./deps/captures/missing_capture.usda"
+_LEGACY_CONFIG = ["rtx.sceneScale = 0.01", "rtx.zUp = True"]
 
 
 class TestCaptureRepairOnOpen(AsyncTestCase):
     async def setUp(self):
         await self._destroy_test_windows()
         self._temp_dir = tempfile.TemporaryDirectory(dir=Path.cwd())
+        # The renderer can finish queued thumbnail reads after the wizard is destroyed.
+        self.addClassCleanup(self._temp_dir.cleanup)
         self._context_name = _Contexts.STAGE_CRAFT.value
         _get_context_manager().set_current_context(_Contexts.STAGE_CRAFT)
         self._usd_context = omni.usd.get_context(self._context_name)
 
     async def tearDown(self):
-        await self._close_open_stage()
         await self._destroy_test_windows()
+        await self._close_open_stage()
         self._usd_context = None
-        self._temp_dir.cleanup()
 
-    async def test_missing_capture_with_valid_deps_shows_capture_picker(self):
-        project_path = self._copy_project_without_capture_layer()
-        deps_path = project_path.parent / _REMIX_DEPENDENCIES_FOLDER
-        remix_path = project_path.parent / _REMIX_FOLDER
+    async def test_missing_capture_requires_repair_and_cancel_returns_home(self):
+        """Require repair for missing captures, including cached files, and unload when cancelled."""
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                # Open a valid linked project after deleting its real capture, optionally retaining its USD layer.
+                project_path = self._copy_project(str(cached))
+                capture_path = project_path.parent / _REMIX_DEPENDENCIES_FOLDER / _REMIX_CAPTURE_FOLDER / _CAPTURE_NAME
+                cached_layer = Sdf.Layer.FindOrOpen(str(capture_path)) if cached else None
+                if cached:
+                    self.assertIsNotNone(cached_layer)
+                capture_path.unlink()
+                await self._open_project_from_home(project_path)
+                await self._wait_for_stagecraft_project(project_path)
+                self.assertEqual(cached, cached_layer in self._usd_context.get_stage().GetLayerStack())
+                self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
+                self.assertFalse(any(self._usd_context.get_stage_loading_status()[1:]))
+                self.assertFalse(self._usd_context.get_stage_streaming_status())
 
-        # Make the centralized fixture look like a real repaired project before opening it in Stagecraft.
-        shutil.move(deps_path, remix_path)
-        _create_folder_symlinks([(deps_path, remix_path)], create_junction=True)
+                # Cancelling the required repair closes the incomplete project and returns to Home.
+                cancel = await self._wait_for_widget(
+                    f"{_PROJECT_WIZARD_TITLE}//Frame/**/Button[*].identifier=='CancelButton'"
+                )
+                self.assertIsNotNone(cancel)
+                await cancel.click()
+                await ui_test.human_delay()
+                async with asyncio.timeout(10):
+                    while self._usd_context.get_stage() is not None or not self._is_window_visible(
+                        WindowNames.HOME_PAGE
+                    ):
+                        await ui_test.human_delay()
+                self.assertFalse(self._is_window_visible(_PROJECT_WIZARD_TITLE))
 
-        # Opening the stage directly exercises Setup._check_capture_on_open from the real Stagecraft stage event.
-        await self._open_stagecraft_project(project_path)
+    async def test_direct_open_with_populated_invalid_deps_cancel_preserves_files(self):
+        """Declining dependency replacement preserves files and unloads the incomplete project."""
+        project_path = self._copy_project()
+        deps_directory = project_path.parent / _REMIX_DEPENDENCIES_FOLDER
+        if deps_directory.is_symlink():
+            deps_directory.unlink()
+        else:
+            deps_directory.rmdir()
+        deps_directory.mkdir()
+        existing_file = deps_directory / "existing.txt"
+        existing_file.write_text("keep", encoding="utf-8")
 
-        # The project has valid deps but no capture layer, so Stagecraft should go straight to the capture picker.
-        self.assertFalse(self._is_window_visible(_INVALID_DEPS_DIALOG_TITLE))
-        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE))
-        self.assertIsNotNone(await self._wait_for_widget(self._capture_tree_query(), timeout_steps=120))
-
-        # The capture tree should be populated from the real deps/rtx-remix capture directory.
-        capture_label = await self._wait_for_capture_label(_CAPTURE_NAME)
-        self.assertIsNotNone(capture_label)
-
-    async def test_missing_capture_with_invalid_deps_prompts_before_repair_wizard(self):
-        project_path = self._copy_project_without_capture_layer()
-
-        # The fixture's copied deps directory is a non-empty regular folder, so replacing it needs confirmation.
-        await self._open_stagecraft_project(project_path)
-
-        # The invalid-deps prompt must gate the repair wizard instead of letting the wizard appear first.
-        dialog = await self._wait_for_visible_window(_INVALID_DEPS_DIALOG_TITLE)
-        self.assertIsNotNone(dialog)
+        # Direct USD opening also requires consent before the repair wizard may replace populated dependencies.
+        await self._usd_context.open_stage_async(str(project_path))
+        self.assertIsNotNone(await self._wait_for_visible_window(_INVALID_DEPS_DIALOG_TITLE, timeout_steps=120))
         self.assertFalse(self._is_window_visible(_PROJECT_WIZARD_TITLE))
-        self.assertIsNotNone(await self._wait_for_prompt_button("Reveal in Explorer"))
+        cancel = await self._wait_for_widget(f"{_INVALID_DEPS_DIALOG_TITLE}//Frame/**/Button[*].text=='Cancel'")
+        self.assertIsNotNone(cancel)
+        await cancel.click()
+        await ui_test.human_delay()
 
-        # Rebuild acknowledges that deps can be replaced and then opens the capture-repair wizard.
-        rebuild_button = await self._wait_for_prompt_button("Rebuild")
-        self.assertIsNotNone(rebuild_button)
-        await rebuild_button.click()
-        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
+        # Declining replacement keeps the user's files and returns to Home without retaining an invalid project.
+        async with asyncio.timeout(10):
+            while self._usd_context.get_stage() is not None or not self._is_window_visible(WindowNames.HOME_PAGE):
+                await ui_test.human_delay()
+        self.assertEqual(existing_file.read_text(encoding="utf-8"), "keep")
 
-    async def test_missing_capture_with_empty_invalid_deps_opens_wizard_without_prompt(self):
-        project_path = self._copy_project_without_capture_layer()
-        deps_path = project_path.parent / _REMIX_DEPENDENCIES_FOLDER
-        shutil.rmtree(deps_path)
-        deps_path.mkdir()
+    async def test_open_project_with_valid_capture_stays_in_workspace(self):
+        """Load a valid capture completely without presenting the repair wizard."""
+        project_path = self._copy_project()
+        # Normal project opening must finish loading and streaming into the workspace without a repair prompt.
+        await self._open_project_from_home(project_path)
+        await self._wait_for_stagecraft_project(project_path)
+        self.assertIsNotNone(
+            await self._wait_for_widget(f"{WindowNames.SIDEBAR}//Frame/**/Image[*].name=='Modding'", timeout_steps=120)
+        )
+        self.assertFalse(self._is_window_visible(_PROJECT_WIZARD_TITLE))
 
-        # Empty invalid deps has no user data to protect, so Stagecraft can continue to post-open repair.
-        await self._open_stagecraft_project(project_path)
+    async def test_missing_capture_opens_existing_picker_and_saves_selected_capture(self):
+        """Repair a missing capture through the required wizard after project loading finishes."""
+        project_path = self._copy_project()
+        capture_stage = Usd.Stage.Open(
+            str(project_path.parent / _REMIX_DEPENDENCIES_FOLDER / _REMIX_CAPTURE_FOLDER / _SECOND_CAPTURE_NAME)
+        )
+        settings = capture_stage.DefinePrim(CAPTURED_REMIX_SETTINGS, "RenderSettings")
+        settings.CreateAttribute(CAPTURED_REMIX_CONFIG_LEGACY_ATTR, Sdf.ValueTypeNames.StringArray).Set(_LEGACY_CONFIG)
+        capture_stage.GetRootLayer().Save()
+        project_layer = Sdf.Layer.FindOrOpen(str(project_path))
+        project_layer.subLayerPaths[-1] = _MISSING_CAPTURE_PATH
+        project_layer.Save()
 
-        # The wizard opens for capture repair without a destructive-action confirmation. The actual deps replacement
-        # is owned by create_folder_symlinks() when the wizard has the RTX Remix path needed to rebuild it.
-        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
-        self.assertFalse(self._is_window_visible(_INVALID_DEPS_DIALOG_TITLE))
-        self.assertTrue(deps_path.exists())
+        # The loaded project must automatically require capture selection before modding continues.
+        await self._open_project_from_home(project_path)
+        await self._wait_for_stagecraft_project(project_path)
+        imported_configs = []
+
+        def capture_imported():
+            prim = self._usd_context.get_stage().GetPrimAtPath(CAPTURED_REMIX_SETTINGS)
+            attribute = prim.GetAttribute(CAPTURED_REMIX_CONFIG_ATTR) if prim else None
+            imported_configs.append(list(attribute.Get()) if attribute else None)
+
+        self._capture_import_subscription = _get_event_manager_instance().subscribe_global_custom_event(
+            GlobalEventNames.CAPTURE_LAYER_IMPORTED.value, capture_imported
+        )
+        self.addCleanup(setattr, self, "_capture_import_subscription", None)
+        await self._select_capture_and_verify_saved(project_path, _MISSING_CAPTURE_PATH)
+        self.assertEqual(imported_configs, [_LEGACY_CONFIG])
+        attribute = (
+            self._usd_context.get_stage()
+            .GetPrimAtPath(CAPTURED_REMIX_SETTINGS)
+            .GetAttribute(CAPTURED_REMIX_CONFIG_ATTR)
+        )
+        self.assertEqual(list(attribute.Get()), _LEGACY_CONFIG)
 
     async def test_open_project_with_capture_selection_saves_and_opens_selected_capture(self):
+        """Open with Capture shows its picker before loading the project stage."""
         project_path = self._copy_project()
+        await self._close_open_stage()
+        # The Open with Capture action must select a capture before opening the saved project.
+        _get_event_manager_instance().call_global_custom_event(
+            GlobalEventNames.LOAD_PROJECT_PATH.value, str(project_path), select_capture=True
+        )
+        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
+        self.assertIsNone(self._usd_context.get_stage())
+        await self._select_capture_and_verify_saved(
+            project_path, f"./{_REMIX_DEPENDENCIES_FOLDER}/{_REMIX_CAPTURE_FOLDER}/{_CAPTURE_NAME}"
+        )
+
+    async def _select_capture_and_verify_saved(self, project_path: Path, displaced_capture_path: str):
+        """Choose the alternate capture through the wizard and verify its saved and composed result."""
+        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
+        second_capture_label = await self._wait_for_capture_label(_SECOND_CAPTURE_NAME)
+        self.assertIsNotNone(second_capture_label)
+        await second_capture_label.click()
+        await ui_test.human_delay()
+
+        open_button = await self._wait_for_widget(
+            f"{_PROJECT_WIZARD_TITLE}//Frame/**/Button[*].identifier=='NextButton'", timeout_steps=120
+        )
+        self.assertIsNotNone(open_button)
+        with patch.object(omni.client, "create_checkpoint", return_value=(omni.client.Result.OK, None)) as checkpoint:
+            await open_button.click()
+            await ui_test.human_delay()
+            async with asyncio.timeout(10):
+                while _SECOND_CAPTURE_NAME not in project_path.read_text():
+                    await ui_test.human_delay()
+            await self._wait_for_stagecraft_project(project_path)
+        checkpoint.assert_called_once_with(str(project_path), "", force=True)
+
+        # The saved workfile drops the broken reference and the live stage composes the selected capture.
+        expected_capture_path = f"./{_REMIX_DEPENDENCIES_FOLDER}/{_REMIX_CAPTURE_FOLDER}/{_SECOND_CAPTURE_NAME}"
+        project_layer = Sdf.Layer.OpenAsAnonymous(str(project_path))
+        self.assertIn(expected_capture_path, project_layer.subLayerPaths)
+        self.assertNotIn(displaced_capture_path, project_layer.subLayerPaths)
+        live_layers = {
+            Path(layer.realPath).resolve() for layer in self._usd_context.get_stage().GetLayerStack() if layer.realPath
+        }
+        self.assertIn((project_path.parent / expected_capture_path).resolve(), live_layers)
+        self.assertNotIn((project_path.parent / displaced_capture_path).resolve(), live_layers)
+
+    async def _open_project_from_home(self, project_path: Path):
+        """Choose the fixture through Home's Open button and the real project picker."""
+        await _load_layout(_get_quicklayout_config(LayoutFiles.HOME_PAGE))
+        settings = get_settings()
+        previous_directory = settings.get(_LAST_SELECTED_DIRECTORY_SETTING) or ""
+        self.addCleanup(settings.set, _LAST_SELECTED_DIRECTORY_SETTING, previous_directory)
+        settings.set(_LAST_SELECTED_DIRECTORY_SETTING, project_path.parent.as_posix())
+        open_button = await self._wait_for_widget(f"{WindowNames.HOME_PAGE}//Frame/**/Button[*].text=='Open'")
+        self.assertIsNotNone(open_button)
+        await open_button.click()
+        await ui_test.human_delay()
+
+        # The remembered picker directory points at this test's real project, so select its filename normally.
+        filename = await self._wait_for_widget(
+            f"{_OPEN_PROJECT_PICKER_TITLE}//Frame/**/StringField[*].style_type_name_override=='Field'"
+        )
+        self.assertIsNotNone(filename)
+        await filename.input(project_path.name, end_key=KeyboardInput.ENTER)
+        await ui_test.human_delay()
+        apply_button = await self._wait_for_widget(f"{_OPEN_PROJECT_PICKER_TITLE}//Frame/**/Button[*].text=='Open'")
+        self.assertIsNotNone(apply_button)
+        async with asyncio.timeout(10):
+            while not apply_button.widget.enabled:
+                await ui_test.human_delay()
+        await apply_button.click()
+        await ui_test.human_delay()
+
+    def _copy_project(self, case: str = "") -> Path:
+        """Copy the centralized project with linked dependencies and an alternate capture."""
+        project_root = Path(self._temp_dir.name) / case / "project_example"
+        shutil.copytree(_get_test_data("usd/project_example"), project_root)
+        project_path = project_root / "combined.usda"
         deps_path = project_path.parent / _REMIX_DEPENDENCIES_FOLDER
         remix_path = project_path.parent.parent / _REMIX_FOLDER
         shutil.move(deps_path, remix_path)
@@ -124,66 +271,22 @@ class TestCaptureRepairOnOpen(AsyncTestCase):
         captures_path = remix_path / _REMIX_CAPTURE_FOLDER
         shutil.copy(captures_path / _CAPTURE_NAME, captures_path / _SECOND_CAPTURE_NAME)
         _create_folder_symlinks([(deps_path, remix_path)], create_junction=True)
-
-        # The real StageCraft event opens the existing-project wizard without loading the old capture first.
-        _get_event_manager_instance().call_global_custom_event(
-            GlobalEventNames.LOAD_PROJECT_PATH.value,
-            str(project_path),
-            select_capture=True,
-        )
-
-        self.assertIsNotNone(await self._wait_for_visible_window(_PROJECT_WIZARD_TITLE, timeout_steps=120))
-        second_capture_label = await self._wait_for_capture_label(_SECOND_CAPTURE_NAME)
-        self.assertIsNotNone(second_capture_label)
-        await second_capture_label.click()
-        await ui_test.wait_n_updates(2)
-
-        open_button = await self._wait_for_widget(
-            f"{_PROJECT_WIZARD_TITLE}//Frame/**/Button[*].identifier=='NextButton'", timeout_steps=120
-        )
-        self.assertIsNotNone(open_button)
-        with patch.object(omni.client, "create_checkpoint", return_value=(omni.client.Result.OK, None)):
-            await open_button.click()
-            await self._wait_for_stagecraft_project(project_path)
-
-        # The wizard must persist the choice before StageCraft opens the project.
-        expected_capture_path = f"./{_REMIX_DEPENDENCIES_FOLDER}/{_REMIX_CAPTURE_FOLDER}/{_SECOND_CAPTURE_NAME}"
-        project_layer = Sdf.Layer.FindOrOpen(str(project_path))
-        self.assertIn(expected_capture_path, project_layer.subLayerPaths)
-        self.assertNotIn(
-            f"./{_REMIX_DEPENDENCIES_FOLDER}/{_REMIX_CAPTURE_FOLDER}/{_CAPTURE_NAME}", project_layer.subLayerPaths
-        )
-
-    def _copy_project(self) -> Path:
-        project_root = Path(self._temp_dir.name) / "project_example"
-        shutil.copytree(_get_test_data("usd/project_example"), project_root)
-        return project_root / "combined.usda"
-
-    def _copy_project_without_capture_layer(self) -> Path:
-        project_path = self._copy_project()
-
-        project_layer = Sdf.Layer.FindOrOpen(str(project_path))
-        self.assertIsNotNone(project_layer)
-        # Keep the centralized workfile metadata, but remove content sublayers from the temp copy so this E2E only
-        # exercises missing-capture repair instead of loading unrelated material-heavy fixture content.
-        project_layer.subLayerPaths = []
-        project_layer.Save()
         return project_path
 
-    async def _open_stagecraft_project(self, project_path: Path):
-        await self._usd_context.open_stage_async(str(project_path))
-        await self._wait_for_stagecraft_project(project_path)
-
     async def _wait_for_stagecraft_project(self, project_path: Path):
-        expected_path = project_path.resolve()
-        for _ in range(120):
-            stage = self._usd_context.get_stage()
-            if stage:
-                root_layer = stage.GetRootLayer()
-                if root_layer and Path(root_layer.realPath).resolve() == expected_path:
-                    return
-            await ui_test.wait_n_updates(1)
-        self.fail(f"Stagecraft did not open {expected_path}")
+        """Wait until the requested live project has completed USD loading and streaming."""
+        async with asyncio.timeout(30):
+            while True:
+                stage = self._usd_context.get_stage()
+                if stage and Path(stage.GetRootLayer().realPath).resolve() == project_path.resolve():
+                    busy = (
+                        any(self._usd_context.get_stage_loading_status()[1:])
+                        or self._usd_context.get_stage_streaming_status()
+                    )
+                    if not busy:
+                        return
+                    self.assertFalse(self._is_window_visible(_PROJECT_WIZARD_TITLE))
+                await ui_test.human_delay()
 
     async def _wait_for_capture_label(self, capture_name: str):
         for _ in range(120):
@@ -199,10 +302,6 @@ class TestCaptureRepairOnOpen(AsyncTestCase):
             await ui_test.wait_n_updates(5)
             await self._usd_context.close_stage_async()
             await ui_test.wait_n_updates(5)
-
-    @staticmethod
-    def _capture_tree_query() -> str:
-        return f"{_PROJECT_WIZARD_TITLE}//Frame/**/TreeView[*].identifier=='CaptureTree'"
 
     @staticmethod
     async def _wait_for_visible_window(title: str, timeout_steps: int = 80):
@@ -223,12 +322,6 @@ class TestCaptureRepairOnOpen(AsyncTestCase):
         return None
 
     @staticmethod
-    async def _wait_for_prompt_button(text: str, timeout_steps: int = 80):
-        return await TestCaptureRepairOnOpen._wait_for_widget(
-            f"{_INVALID_DEPS_DIALOG_TITLE}//Frame/**/Button[*].text=='{text}'", timeout_steps=timeout_steps
-        )
-
-    @staticmethod
     def _is_window_visible(title: str) -> bool:
         return bool(TestCaptureRepairOnOpen._find_visible_window(title))
 
@@ -241,6 +334,10 @@ class TestCaptureRepairOnOpen(AsyncTestCase):
 
     @staticmethod
     async def _destroy_test_windows():
+        _destroy_file_picker()
+        if _project_wizard_extension._INSTANCE is not None:
+            _project_wizard_extension._INSTANCE.destroy()
+            _project_wizard_extension._INSTANCE = None
         for prompt in list(PromptManager._prompts):
             if prompt._title in {_INVALID_DEPS_DIALOG_TITLE, _PROJECT_WIZARD_TITLE}:
                 prompt.destroy()

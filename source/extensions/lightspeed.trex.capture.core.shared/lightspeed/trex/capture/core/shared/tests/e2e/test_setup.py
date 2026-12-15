@@ -23,6 +23,8 @@ import omni.kit.app
 import omni.kit.test
 import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
+from lightspeed.common.constants import GlobalEventNames
+from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core import LayerType as _LayerType
 from lightspeed.trex.capture.core.shared import Setup as _CaptureCoreSetup
@@ -37,30 +39,40 @@ class TestOnLoadEvent(omni.kit.test.AsyncTestCase):
         pass
 
     async def test_on_load_event_sets_directory_from_capture_layer(self):
-        """When a capture layer is present on OPENED, __directory is derived from its realPath."""
-        layer_manager = _LayerManagerCore()
-        context = omni.usd.get_context()
+        """Load a named-context capture and opt temporary helpers out of global notifications."""
+        context_name = "capture_core_notifications"
+        omni.usd.create_context(context_name)
+        context = omni.usd.get_context(context_name)
+        layer_manager = _LayerManagerCore(context_name)
+        core = _CaptureCoreSetup(context_name)
+        notifications = []
+        _subscription = _get_event_manager_instance().subscribe_global_custom_event(
+            GlobalEventNames.CAPTURE_LAYER_IMPORTED.value, lambda: notifications.append(True)
+        )
+        try:
+            # Open a project through the real context so its capture publishes the normal named-context event.
+            stage = Usd.Stage.CreateInMemory("test_dir.usd")
+            stage_capture = Usd.Stage.CreateInMemory("capture_dir.usd")
+            layer_capture = stage_capture.GetRootLayer()
+            layer_manager.set_custom_data_layer_type(layer_capture, _LayerType.capture)
+            stage.GetRootLayer().subLayerPaths.append(layer_capture.identifier)
+            await context.attach_stage_async(stage)
 
-        stage = Usd.Stage.CreateInMemory("test_dir.usd")
-        await context.attach_stage_async(stage)
+            expected_dir = omni.client.normalize_url(layer_capture.identifier).rsplit("/", 1)[0]
+            self.assertEqual(core.get_directory(), expected_dir)
+            self.assertEqual(notifications, [True])
 
-        stage_replacement = Usd.Stage.CreateInMemory("replacement_dir.usd")
-        layer_replacement = stage_replacement.GetRootLayer()
-        layer_manager.set_custom_data_layer_type(layer_replacement, _LayerType.replacement)
-        stage.GetRootLayer().subLayerPaths.insert(0, layer_replacement.identifier)
-
-        stage_capture = Usd.Stage.CreateInMemory("capture_dir.usd")
-        layer_capture = stage_capture.GetRootLayer()
-        layer_manager.set_custom_data_layer_type(layer_capture, _LayerType.capture)
-        stage.GetRootLayer().subLayerPaths.insert(1, layer_capture.identifier)
-
-        core = _CaptureCoreSetup("")
-        # Fire a simulated OPENED event so __on_stage_opened runs
-        get_eventdispatcher().dispatch_event(context.stage_event_name(omni.usd.StageEventType.OPENED), payload={})
-        await omni.kit.app.get_app().next_update_async()
-
-        expected_dir = omni.client.normalize_url(layer_capture.identifier).rsplit("/", 1)[0]
-        self.assertEqual(core.get_directory(), expected_dir)
+            # Temporary wizard helpers reconcile the same stage without publishing another global event.
+            core.destroy()
+            core = _CaptureCoreSetup(context_name, notify_capture_imported=False)
+            core.refresh_capture()
+            self.assertEqual(notifications, [True])
+        finally:
+            _subscription = None
+            core.destroy()
+            layer_manager.destroy()
+            await context.close_stage_async()
+            omni.usd.destroy_context(context_name)
 
     async def test_on_load_event_sets_directory_from_project_structure_when_no_capture(self):
         """When there is no capture layer on OPENED, __directory falls back to project_dir/deps/captures."""

@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.5.0]
+### Added
+- Expose capture refresh and an instance-specific notification opt-out so project repairs reconcile render settings before notifying listeners, preserving named-context notifications.
+
 ## [1.4.4]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).

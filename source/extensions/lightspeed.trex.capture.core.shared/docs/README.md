@@ -21,9 +21,14 @@ array of `key = value` entries.
 Hydra gathers only namespaced attributes from a render settings prim, so the bare `remix_config` that pre-namespace
 captures use never reaches HdRemix, and those captures render with default `rtx.sceneScale` and `rtx.zUp`.
 
-Both capture-load paths republish that value as `remix:remix_config` on the session layer before emitting the
-capture-loaded event. The session layer is used because it out-composes the capture and is never written to disk,
+Both capture-load paths republish that value as `remix:remix_config` on the session layer before emitting the global
+capture-loaded event. The session layer out-composes the capture and is never written to disk,
 leaving both the locked capture file and the mod layer untouched.
+
+`refresh_capture()` reconciles the current context and notifies global listeners. Temporary project-wizard instances
+use `notify_capture_imported=False` to reconcile without notifying listeners before the live project is ready.
+Call `refresh_capture()` after repairing an already-open project through another USD context, since that repair does
+not trigger a stage-open event. Named contexts retain their existing notification behavior by default.
 
 This is a **fallback, not an override**. Any layer that states `remix:remix_config` itself is left alone: a current
 capture that already namespaces its config, or a mod layer deliberately overriding the capture project-wide. Because

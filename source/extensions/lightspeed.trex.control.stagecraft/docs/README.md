@@ -25,3 +25,14 @@ fully validated once here before the unsaved-project prompt; the accepted callba
 revalidating it. Capture-selection requests open the prefilled Project Wizard instead, allowing the wizard core to save
 the selected capture before StageCraft opens the project. `Setup` retains its deferred stage, layout, and IngestCraft tasks until they complete and cancels any
 remaining work during teardown.
+
+After project opening, StageCraft waits for USD loading and streaming to finish, then checks the composed capture's
+file metadata for file type and read access before enabling Modding. Inconclusive storage errors offer Retry or Close Project.
+An invalid or missing capture opens the existing modal Project Wizard for capture selection, including when USD
+retains a deleted capture in memory. Cancel unloads that project and returns to Home. Successful repair keeps the
+project open in the workspace. A cancelled wizard from an older project cannot unload a newer project.
+Replacing a populated invalid dependencies directory still requires the existing rebuild confirmation; declining
+preserves its contents and returns Home. An unsuccessful close is logged and capture validation is queued as a fresh
+owned task, keeping Modding disabled without retaining recursive retry frames or showing another close-error dialog.
+When the wizard repairs the current project without reopening its stage, StageCraft refreshes the capture through
+the shared capture core so legacy render settings reach the active session layer before listeners are notified.

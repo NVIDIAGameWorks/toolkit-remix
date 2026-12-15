@@ -103,6 +103,8 @@ class Setup:
         for attr, value in self._default_attr.items():
             setattr(self, attr, value)
         self._ingest_activation_task = None
+        self._wizard_cancelled_subscription = None
+        self._capture_validation_task = None
         self._deferred_tasks: set[asyncio.Task] = set()
 
         self._context_name = _TrexContexts.STAGE_CRAFT.value
@@ -509,37 +511,100 @@ class Setup:
             self._ingest_activation_task = None
 
     async def _on_stage_opened_deferred(self):
-        """Wait one update, refresh the modding button, restore lighting undo, and check the capture."""
-        await self._update_modding_button_state_deferred()
-        self.__set_stage_open_lighting_undo_disabled(False)
-        self._check_capture_on_open()
+        """Validate a loaded project before refreshing StageCraft navigation."""
+        self._capture_validation_task = asyncio.current_task()
+        self._update_modding_button_state()
+        try:
+            await omni.kit.app.get_app().next_update_async()
+            self.__set_stage_open_lighting_undo_disabled(False)
+            await self._check_capture_on_open()
+        finally:
+            if self._capture_validation_task is asyncio.current_task():
+                self._capture_validation_task = None
+                self._update_modding_button_state()
 
     async def _update_modding_button_state_deferred(self):
         await omni.kit.app.get_app().next_update_async()
         self._update_modding_button_state()
 
-    def _check_capture_on_open(self):
-        """Open the project wizard when a project is loaded with a missing capture layer."""
+    async def _check_capture_on_open(self):
+        """Require a valid capture after the current project's assets finish loading."""
+        stage = self._context.get_stage()
+        if not stage or stage.GetRootLayer().anonymous:
+            return
+        while any(self._context.get_stage_loading_status()[1:]) or self._context.get_stage_streaming_status():
+            await omni.kit.app.get_app().next_update_async()
+            if self._context.get_stage() != stage:
+                return
         project_layer = self._layer_manager.get_layer_of_type(_LayerType.workfile)
-        capture_layer = self._layer_manager.get_layer_of_type(_LayerType.capture)
-        if not project_layer or capture_layer:
+        if not project_layer or not project_layer.realPath:
             return
-        if not project_layer.realPath:
-            return
+        while True:
+            capture_layer = self._layer_manager.get_layer_of_type(_LayerType.capture)
+            if not capture_layer:
+                break
+            # USD can retain a capture in memory after its file disappears.
+            result, entry = await omni.client.stat_async(capture_layer.realPath or capture_layer.identifier)
+            if self._context.get_stage() != stage:
+                return
+            if self._layer_manager.get_layer_of_type(_LayerType.capture) != capture_layer:
+                continue
+            if result not in {
+                omni.client.Result.OK,
+                omni.client.Result.ERROR_NOT_FOUND,
+                omni.client.Result.ERROR_ACCESS_DENIED,
+            }:
+                choice = await _TrexMessageDialog.prompt_async(
+                    message=f"The capture could not be checked: {result.name}.\nRetry after restoring access to the file.",
+                    title="Unable to Validate Capture",
+                    ok_label="Retry",
+                    cancel_label="Close Project",
+                )
+                if self._context.get_stage() != stage:
+                    return
+                if choice != _MessageDialogResult.OK:
+                    await self.__cancel_capture_repair(stage)
+                    return
+                continue
+            if (
+                result == omni.client.Result.OK
+                and entry.flags & omni.client.ItemFlags.READABLE_FILE
+                and entry.access & omni.client.AccessFlags.READ
+            ):
+                return
+            break
         project_path = Path(project_layer.realPath)
         deps_directory = project_path.parent / _REMIX_DEPENDENCIES_FOLDER
-        deps_directory_invalid = not _ProjectWizardSchema.is_deps_directory_valid(deps_directory)
-        if deps_directory_invalid and _should_confirm_link_path_replacement(deps_directory):
-            self.__own_deferred_task(ensure_future(self.__continue_capture_repair(project_path, deps_directory)))
-            return
-        if deps_directory_invalid:
-            self.__show_capture_repair_wizard(project_path)
-            return
-        self.__show_capture_repair_wizard(project_path, deps_directory.resolve())
+        if not _ProjectWizardSchema.is_deps_directory_valid(deps_directory) and _should_confirm_link_path_replacement(
+            deps_directory
+        ):
+            rebuild = await _confirm_invalid_deps_rebuild(deps_directory)
+            if self._context.get_stage() != stage:
+                return
+            if not rebuild:
+                await self.__cancel_capture_repair(stage)
+                return
+        carb.log_warn(
+            "The project requires a valid capture. Select a capture to continue, or Cancel to close the project."
+        )
+        wizard = self.__show_project_open_wizard(project_path, select_capture=True, require_capture=True)
+        self._wizard_cancelled_subscription = wizard.subscribe_wizard_cancelled(
+            lambda: self.__own_deferred_task(ensure_future(self.__cancel_capture_repair(stage)))
+        )
 
-    async def __continue_capture_repair(self, project_path: Path, deps_directory: Path):
-        if await _confirm_invalid_deps_rebuild(deps_directory):
-            self.__show_capture_repair_wizard(project_path)
+    async def __cancel_capture_repair(self, stage):
+        if self._context.get_stage() != stage:
+            return
+        self._sub_wizard_completed = None
+        self._wizard_cancelled_subscription = None
+        success, error = await self._context.close_stage_async()
+        if self._context.get_stage() is None:
+            self.__load_layout(_get_quicklayout_config(_LayoutFiles.HOME_PAGE))
+        elif self._context.get_stage() == stage:
+            if not success:
+                carb.log_warn(f"Unable to close the project after cancelling capture repair: {error}")
+            # Release this attempt's frames before a recheck can ask for another close.
+            self._capture_validation_task = self.__own_deferred_task(ensure_future(self._on_stage_opened_deferred()))
 
     @staticmethod
     def __find_project_capture(project_path: Path) -> Path | None:
@@ -553,8 +618,11 @@ class Setup:
                 return Path(sublayer.realPath or sublayer.identifier)
         return None
 
-    def __show_project_open_wizard(self, project_path: Path, select_capture: bool = False):
+    def __show_project_open_wizard(
+        self, project_path: Path, select_capture: bool = False, require_capture: bool = False
+    ):
         """Show the project-open wizard with optional capture selection."""
+        self._wizard_cancelled_subscription = None
         wizard = _get_wizard_instance(_WizardTypes.OPEN, self._context_name)
         payload = {_ProjectWizardKeys.PROJECT_FILE.value: project_path}
         if select_capture:
@@ -569,12 +637,25 @@ class Setup:
                     )
         wizard.set_payload(payload)
         wizard.show_capture_picker = select_capture
+        if require_capture:
+            wizard.create_wizard_window(flags=omni.ui.WINDOW_FLAGS_NO_CLOSE)
         self._sub_wizard_completed = wizard.subscribe_wizard_completed(self.__on_project_open_wizard_completed)
         wizard.show_project_wizard(reset_page=True)
+        return wizard
 
-    def __on_project_open_wizard_completed(self, _payload=None):
+    def __on_project_open_wizard_completed(self, payload=None):
+        if payload and payload.get(_ProjectWizardKeys.CAPTURE_FILE.value):
+            stage = self._context.get_stage()
+            project_path = payload.get(_ProjectWizardKeys.PROJECT_FILE.value)
+            if (
+                stage
+                and project_path
+                and Path(stage.GetRootLayer().realPath).resolve() == Path(str(project_path)).resolve()
+            ):
+                self._capture_core_setup.refresh_capture()
         self.__load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
         self._sub_wizard_completed = None
+        self._wizard_cancelled_subscription = None
 
     def __show_missing_metadata_dialog(self):
         _TrexMessageDialog(
@@ -587,38 +668,11 @@ class Setup:
             disable_cancel_button=True,
         )
 
-    def __show_capture_repair_wizard(self, project_path: Path, remix_directory: Path | None = None):
-        wizard = _get_wizard_instance(_WizardTypes.OPEN, self._context_name)
-        payload = {_ProjectWizardKeys.PROJECT_FILE.value: project_path}
-        if remix_directory:
-            payload[_ProjectWizardKeys.REMIX_DIRECTORY.value] = remix_directory
-        wizard.set_payload(payload)
-        wizard.show_capture_picker = True
-        self._sub_wizard_completed = wizard.subscribe_wizard_completed(self._on_capture_repair_completed)
-        wizard.show_project_wizard(reset_page=True)
-
-    def _on_capture_repair_completed(self, payload):
-        """Import the user-selected capture layer into the already-open stage without recording undo."""
-        self._sub_wizard_completed = None
-        capture_file = payload.get(_ProjectWizardKeys.CAPTURE_FILE.value)
-        if not capture_file:
-            return
-        project_file = payload.get(_ProjectWizardKeys.PROJECT_FILE.value)
-        if not project_file:
-            return
-        capture_path = (
-            Path(str(project_file)).parent
-            / _REMIX_DEPENDENCIES_FOLDER
-            / _REMIX_CAPTURE_FOLDER
-            / Path(str(capture_file)).name
-        )
-        self._capture_core_setup.import_capture_layer(str(capture_path), do_undo=False)
-
     def _update_modding_button_state(self):
         if not self.__sub_sidebar_items:
             return
         stage = self._context.get_stage()
-        if not stage:
+        if not stage or self._capture_validation_task:
             self.__sub_sidebar_items.set_enabled(False)
             return
         root_layer = stage.GetRootLayer()
@@ -627,6 +681,8 @@ class Setup:
 
     def destroy(self):
         """Release StageCraft subscriptions, patches, and owned tasks."""
+        self._wizard_cancelled_subscription = None
+        self._capture_validation_task = None
         for task in tuple(self._deferred_tasks):
             task.cancel()
         self._deferred_tasks.clear()

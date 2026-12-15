@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.3.0]
+### Added
+- Expose the existing wizard Cancel action and native window flags to workflow owners so required capture repair can require Cancel without changing normal Create or Open dismissal.
+
 ## [2.2.6]
 ### Fixed
 - Fixed delayed Open-with-Capture feedback and repeated input with progress, duplicate-submit protection, failure recovery, and diagnostic logging.
