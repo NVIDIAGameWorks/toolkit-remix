@@ -147,6 +147,32 @@ class TestTransferableSpecs(omni.kit.test.AsyncTestCase):
         prim.GetPrimStack.return_value = prim_specs
         return prim
 
+    def test_get_transferable_property_specs_with_multiple_stacks_filters_each_property_and_deduplicates(self):
+        """Apply override precedence within composed stacks across authored paths."""
+        # Arrange
+        visibility = "/World/Test.visibility"
+        definition = self._create_property_spec("mod.usda", "/Source/Test.visibility", Sdf.SpecifierDef)
+        override = self._create_property_spec("overrides.usda", visibility)
+        duplicate_override = self._create_property_spec("overrides.usda", visibility)
+        size = "/World/Test.size"
+        size_definition = self._create_property_spec("mod.usda", size, Sdf.SpecifierDef)
+        size_disallowed_override = self._create_property_spec("locked.usda", size)
+        size_invalid_override = self._create_property_spec("capture.usda", size)
+
+        # Act
+        result = get_transferable_property_specs(
+            (override, definition),
+            {"mod.usda", "overrides.usda", "locked.usda"},
+            {"mod.usda", "overrides.usda", "capture.usda"},
+            additional_stacks=(
+                (size_definition, size_disallowed_override, size_invalid_override),
+                (duplicate_override,),
+            ),
+        )
+
+        # Assert
+        self.assertEqual((override, size_definition), result)
+
     def test_get_transferable_property_specs_should_return_valid_layer_property_specs(self):
         # Arrange
         property_specs = [
@@ -164,10 +190,11 @@ class TestTransferableSpecs(omni.kit.test.AsyncTestCase):
             [spec.layer.identifier for spec in transferable_specs],
         )
 
-    def test_get_transferable_property_specs_should_prefer_override_specs_over_definition_specs(self):
+    def test_get_transferable_property_specs_with_different_authored_paths_prefers_single_stack_override(self):
+        """Keep the original stack-wide filtering for properties introduced by a composition arc."""
         # Arrange
         definition_spec = self._create_property_spec(
-            "mod.usda", "/World/Particle.primvars:particle:maxNumParticles", Sdf.SpecifierDef
+            "mod.usda", "/Source/Particle.primvars:particle:maxNumParticles", Sdf.SpecifierDef
         )
         override_spec = self._create_property_spec(
             "overrides.usda", "/World/Particle.primvars:particle:maxNumParticles"

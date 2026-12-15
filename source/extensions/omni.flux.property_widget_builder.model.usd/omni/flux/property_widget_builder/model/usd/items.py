@@ -21,7 +21,7 @@ import abc
 import asyncio
 import collections
 import dataclasses
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack
 from functools import partial
 from typing import Any, Protocol, cast
@@ -163,18 +163,21 @@ class _LogicalRowApiMixin:
         Returns:
             Composed property specs without duplicate layer/path pairs.
         """
-        property_stack = []
-        property_stack_keys = set()
+        property_specs = {}
+        for stack in self.get_property_stacks():
+            for spec in stack:
+                property_specs.setdefault((spec.layer.identifier, spec.path), spec)
+        return list(property_specs.values())
+
+    def get_property_stacks(self) -> Iterator[list[Sdf.PropertySpec]]:
+        """Yield the authored stack for each composed property owned by this row.
+
+        Yields:
+            Strength-ordered specs for one composed property, including opinions at different authored paths.
+        """
         for prop in self.get_owned_properties():
-            if not prop or not prop.IsValid():
-                continue
-            for stack_item in prop.GetPropertyStack(Usd.TimeCode.Default()):
-                key = (stack_item.layer.identifier, stack_item.path)
-                if key in property_stack_keys:
-                    continue
-                property_stack_keys.add(key)
-                property_stack.append(stack_item)
-        return property_stack
+            if prop and prop.IsValid():
+                yield prop.GetPropertyStack(Usd.TimeCode.Default())
 
     def get_layer_override_layers(self, layer_identifiers: Iterable[str]) -> list[Sdf.Layer]:
         """Return logical override layers for authored property specs owned by this row.

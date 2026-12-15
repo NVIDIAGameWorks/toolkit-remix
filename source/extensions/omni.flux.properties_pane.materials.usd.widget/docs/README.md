@@ -18,4 +18,6 @@ The material widget forwards `expand_all_groups()` and `collapse_all_groups()` t
 can bulk-expand or bulk-collapse material property groups without reaching into private widget state.
 
 `PropertyWidget` owns one pending refresh; a new refresh or destruction cancels it. `refresh(None)` reuses the latest paths.
+Await `refresh_task` to know whether the latest refresh published rows. It returns false if the widget was hidden
+before the deferred refresh ran.
 Material and shader paths remain watched when a mixed selection has no common editable inputs.

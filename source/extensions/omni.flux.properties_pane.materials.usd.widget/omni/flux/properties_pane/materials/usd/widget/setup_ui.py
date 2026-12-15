@@ -150,6 +150,11 @@ class MaterialPropertyWidget(_PropertyGroupExpansionMixin):
                 refresh_callback=self.refresh,
             )
 
+    @property
+    def refresh_task(self) -> asyncio.Task[bool] | None:
+        """Return the latest refresh task, whose result indicates whether it published rows."""
+        return self._refresh_task
+
     def refresh(self, paths: list[str | Sdf.Path] | None = None):
         """
         Refresh the panel with the given prim paths
@@ -164,13 +169,13 @@ class MaterialPropertyWidget(_PropertyGroupExpansionMixin):
         self._refresh_task = asyncio.ensure_future(self._deferred_refresh())
 
     @omni.usd.handle_exception
-    async def _deferred_refresh(self):
+    async def _deferred_refresh(self) -> bool:
         """Refresh material properties after deferred MDL attributes become available."""
         # Wait 1 frame to make sure the USD it up-to-date
         await omni.kit.app.get_app().next_update_async()
 
         if not self._root_frame or not self._root_frame.visible:
-            return
+            return False
 
         if self.__usd_listener_instance and self._property_model:
             self.__usd_listener_instance.remove_model(self._property_model)
@@ -389,6 +394,7 @@ class MaterialPropertyWidget(_PropertyGroupExpansionMixin):
         self._property_model.set_items(items)
         self.__usd_listener_instance.add_model(self._property_model)
         self._refresh_done()
+        return True
 
     @property
     def property_model(self):

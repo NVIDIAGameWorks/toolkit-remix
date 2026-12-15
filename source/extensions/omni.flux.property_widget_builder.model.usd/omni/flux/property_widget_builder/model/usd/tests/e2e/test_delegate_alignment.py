@@ -26,11 +26,13 @@ import omni.kit.app
 import omni.kit.test
 import omni.ui as ui
 import omni.usd
+from carb.input import KeyboardInput
 from omni.flux.property_widget_builder.model.usd import USDAttributeItem, USDDelegate, USDModel
 from omni.flux.property_widget_builder.model.usd.setup_ui import USDPropertyWidget
 from omni.flux.property_widget_builder.widget import ItemGroup
 from omni.flux.utils.tests.menu import assert_menu_items_render_top_to_bottom, wait_for_menu_items
 from omni.flux.property_widget_builder.delegates import ColorGradientField
+from omni.kit import ui_test
 from pxr import Gf, Sdf, Usd, Vt
 
 
@@ -202,30 +204,68 @@ class TestDelegateAlignment(omni.kit.test.AsyncTestCase):
             )
 
     async def test_modification_menu_items_render_top_to_bottom(self):
+        """Render the modification menu for a mixed selection and pass only eligible specs to transfer."""
         root_layer = self._stage.GetRootLayer()
+        mass_path = _attr_path(self._prim_path, "primvars:particle:mass")
+        node_path = "/World/TestGraph/TestNode"
+        self._stage.DefinePrim("/World/TestGraph", "OmniGraph")
+        node = self._stage.DefinePrim(node_path, "OmniGraphNode")
+        node.CreateAttribute("inputs:testValue", Sdf.ValueTypeNames.Float).Set(1.0)
+        rows = [
+            USDAttributeItem("", [mass_path], display_attr_names=["Mass"]),
+            USDAttributeItem(
+                "", [_attr_path(self._prim_path, "primvars:particle:lifetime")], display_attr_names=["Lifetime"]
+            ),
+            USDAttributeItem("", [_attr_path(node_path, "inputs:testValue")], display_attr_names=["Node Input"]),
+        ]
+        transfer_stacks_by_row = {}
 
+        def build_transfer_menu(_model, _item, stacks_by_row, _sub_layers, _enabled):
+            transfer_stacks_by_row.update(stacks_by_row)
+            ui.MenuItem("Transfer This Property Modification")
+
+        # Author an override on Mass and Node Input. Lifetime is authored only in the root.
         with tempfile.TemporaryDirectory() as tmpdir:
             override_layer = Sdf.Layer.CreateNew(str(Path(tmpdir) / "modification_override.usda"))
             root_layer.subLayerPaths.append(override_layer.identifier)
-            original_edit_target = self._stage.GetEditTarget()
-            try:
-                self._stage.SetEditTarget(Usd.EditTarget(override_layer))
-                override_prim = self._stage.OverridePrim(self._prim_path)
-                override_prim.CreateAttribute("primvars:particle:mass", Sdf.ValueTypeNames.Float).Set(2.5)
-            finally:
-                self._stage.SetEditTarget(original_edit_target)
-
-            item = USDAttributeItem("", [_attr_path(self._prim_path, "primvars:particle:mass")])
-            self.assertTrue(any(value_model.is_overriden for value_model in item.value_models))
-
+            with Usd.EditContext(self._stage, override_layer):
+                self._prim.GetAttribute("primvars:particle:mass").Set(2.5)
+                node.GetAttribute("inputs:testValue").Set(3.0)
+            self.assertTrue(rows[0].get_row_state().is_overriden)
+            self.assertFalse(rows[1].get_row_state().is_overriden)
+            self.assertTrue(rows[2].get_row_state().is_overriden)
             model = USDModel(context_name="")
-            delegate = USDDelegate(
-                layer_transfer_menu_fn=lambda *args: ui.MenuItem("Transfer This Property Modification")
-            )
-            delegate._show_override_menu(model, item, 0)
-            menu = delegate._context_menu_widgets[id(item)]
-
+            delegate = USDDelegate(layer_transfer_menu_fn=build_transfer_menu)
+            window = ui.Window("Mixed property transfer", width=500, height=300)
+            with window.frame:
+                widget = USDPropertyWidget(context_name="", model=model, delegate=delegate)
             try:
+                model.set_items(rows)
+                await ui_test.human_delay()
+
+                # Select all three rendered rows, then open the modification menu from the eligible Mass row.
+                def find_row(label):
+                    return ui_test.find(f"{window.title}//Frame/**/Label[*].text=='{label}'")
+
+                mass_row = find_row("Mass")
+                self.assertIsNotNone(mass_row)
+                await mass_row.click()
+                await ui_test.human_delay()
+                async with ui_test.KeyDownScope(KeyboardInput.LEFT_CONTROL):
+                    for label in ("Lifetime", "Node Input"):
+                        row = find_row(label)
+                        self.assertIsNotNone(row)
+                        await row.click()
+                        await ui_test.human_delay()
+                self.assertCountEqual(widget.tree_view.selection, rows)
+                buttons = ui_test.find_all(f"{window.title}//Frame/**/Image[*].identifier=='override_more_menu_button'")
+                self.assertTrue(buttons)
+                await min(buttons, key=lambda button: abs(button.center.y - mass_row.center.y)).click()
+                await ui_test.human_delay()
+
+                # The menu stays ordered and passes the Mass override alone to its transfer action.
+                await ui_test.menu.get_context_menu()
+                menu = ui.Menu.get_current()
                 menu_items = await wait_for_menu_items(
                     menu,
                     [
@@ -234,11 +274,20 @@ class TestDelegateAlignment(omni.kit.test.AsyncTestCase):
                     ],
                 )
                 assert_menu_items_render_top_to_bottom(self, menu_items)
+                self.assertEqual(list(transfer_stacks_by_row), [rows[0]])
+                (mass_stack,) = transfer_stacks_by_row[rows[0]]
+                self.assertCountEqual(
+                    mass_stack,
+                    [root_layer.GetPropertyAtPath(mass_path), override_layer.GetPropertyAtPath(mass_path)],
+                )
             finally:
                 current_menu = ui.Menu.get_current()
                 if current_menu and current_menu.shown:
                     current_menu.hide()
-                menu.destroy()
+                widget.destroy()
+                model.destroy()
+                window.destroy()
+                root_layer.subLayerPaths.remove(override_layer.identifier)
 
     async def test_branch_indicators_top_aligned_flat(self):
         """Branch indicators should be top-aligned in gradient rows (flat items, no groups)."""

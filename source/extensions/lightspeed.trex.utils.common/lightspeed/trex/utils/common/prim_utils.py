@@ -47,6 +47,7 @@ __all__ = [
 import re
 from collections.abc import Callable, Iterable, Sequence
 from enum import Enum
+from itertools import chain
 
 import omni.usd
 from lightspeed.common import constants
@@ -507,28 +508,44 @@ def get_transferable_property_specs(
     property_stack: Sequence[Sdf.PropertySpec],
     valid_layer_identifiers: Iterable[str],
     allowed_layer_identifiers: Iterable[str] | None = None,
+    *,
+    additional_stacks: Iterable[Sequence[Sdf.PropertySpec]] | None = None,
 ) -> tuple[Sdf.PropertySpec, ...]:
-    """
-    Return authored property specs from transfer-eligible layers.
+    """Return eligible authored property specs, preferring overrides over definitions in each stack.
 
     Args:
-        property_stack: Composed property stack to filter.
+        property_stack: Authored specs for one composed property.
         valid_layer_identifiers: Layer identifiers accepted as transfer sources.
         allowed_layer_identifiers: Optional source-layer identifiers accepted by the caller.
+        additional_stacks: Other composed property stacks to filter independently, with results deduplicated by layer
+            and authored path across the batch.
 
     Returns:
-        Property specs authored in eligible source layers.
+        Eligible specs in input order.
     """
-    valid_layer_identifiers = set(valid_layer_identifiers)
+    eligible_layers = set(valid_layer_identifiers)
     if allowed_layer_identifiers is not None:
-        valid_layer_identifiers.intersection_update(allowed_layer_identifiers)
-    if not valid_layer_identifiers:
+        eligible_layers.intersection_update(allowed_layer_identifiers)
+    if not eligible_layers:
         return ()
+    if additional_stacks is None:
+        return _filter_transferable_property_specs(property_stack, eligible_layers)
 
+    transferable_specs = {}
+    for stack in chain((property_stack,), additional_stacks):
+        for spec in _filter_transferable_property_specs(stack, eligible_layers):
+            transferable_specs.setdefault((spec.layer.identifier, spec.path), spec)
+    return tuple(transferable_specs.values())
+
+
+def _filter_transferable_property_specs(
+    property_stack: Iterable[Sdf.PropertySpec], eligible_layers: set[str]
+) -> tuple[Sdf.PropertySpec, ...]:
+    """Prefer override specs over definitions within a single eligible property stack."""
     transferable_specs = []
     override_specs = []
     for spec in property_stack:
-        if spec is None or spec.layer.identifier not in valid_layer_identifiers:
+        if spec is None or spec.layer.identifier not in eligible_layers:
             continue
         transferable_specs.append(spec)
         if not _property_spec_belongs_to_definition(spec):

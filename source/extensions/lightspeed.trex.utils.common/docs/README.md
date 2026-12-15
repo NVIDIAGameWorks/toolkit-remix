@@ -42,6 +42,12 @@ commands. Material-bind subsets and unbound meshes provide no material target.
 For the property panel workflow, see
 [lightspeed.trex.properties_pane.particle.widget](../../lightspeed.trex.properties_pane.particle.widget/docs/README.md#emitter-selection-and-creation).
 
+## Property Transfers
+
+`prim_utils.get_transferable_property_specs()` filters authored specs against the eligible source layers.
+Pass `additional_stacks` to apply override precedence independently to each composed property and return unique
+layer and authored path pairs.
+
 ## Camera Authority
 
 Capture game-camera helpers keep `/RootNode/cameras/Camera` and legacy `/RootNode/Camera` as read-only capture data.

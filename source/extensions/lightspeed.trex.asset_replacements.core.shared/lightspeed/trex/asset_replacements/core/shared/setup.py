@@ -1429,11 +1429,11 @@ class Setup:
     def __remove_inert_ancestors(cls, layer_undos: list[_UsdLayerUndo], layer: Sdf.Layer, prim_path: Sdf.Path) -> None:
         while prim_path != Sdf.Path.absoluteRootPath:
             prim_spec = layer.GetPrimAtPath(prim_path)
-            if not prim_spec:
+            if not prim_spec or prim_spec.specifier != Sdf.SpecifierOver or not prim_spec.IsInert():
                 return
+            # Scheduled pruning can remove parents after the change block closes, before they can be reserved.
             cls.__reserve_layer_path(layer_undos, layer, prim_path)
-            layer.ScheduleRemoveIfInert(prim_spec)
-            if layer.GetPrimAtPath(prim_path):
+            if not _remove_prim_spec(layer, prim_path):
                 return
             prim_path = prim_path.GetParentPath()
 

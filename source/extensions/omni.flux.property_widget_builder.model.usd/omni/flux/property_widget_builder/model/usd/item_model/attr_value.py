@@ -934,13 +934,16 @@ class UsdAttributeValueModel(UsdAttributeBase, _ItemValueModel):
 
     # TODO: Remove usages after dealing with Asset path type. Most cases would be better served with get_value().
     def get_attributes_raw_value(self, element_current_idx) -> Any | None:
-        """Read one source attribute while its owning stage remains valid.
+        """Return the raw value of a visible attribute on its owning stage.
 
         Args:
-            element_current_idx: Index of the source attribute to read.
+            element_current_idx: Index of the attribute path to read.
 
         Returns:
-            The raw value, or ``None`` when the stage or attribute is unavailable or hidden.
+            The raw value, or None if the stage or attribute is unavailable or the attribute is hidden.
+
+        Raises:
+            IndexError: If the index is out of range while the stage is valid.
         """
         if not self._stage:
             return None

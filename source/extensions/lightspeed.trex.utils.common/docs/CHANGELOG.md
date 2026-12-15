@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.7.0]
+### Added
+- Extended property-transfer filtering to handle batches with shared source-layer eligibility.
+
 ## [2.6.0]
 ### Added
 - Added shared particle selection and named creation targets that resolve instance bindings to supported mesh and material authoring paths.

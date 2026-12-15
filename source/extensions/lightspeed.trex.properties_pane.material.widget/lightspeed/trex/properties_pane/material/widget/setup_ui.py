@@ -56,6 +56,7 @@ from omni.flux.property_widget_builder.model.usd import mapping as _mapping
 from omni.flux.property_widget_builder.model.usd import utils as usd_properties_utils
 from omni.flux.property_widget_builder.widget import ClaimResult as _ClaimResult
 from omni.flux.property_widget_builder.widget import FieldBuilder as _FieldBuilder
+from omni.flux.property_widget_builder.widget import ItemGroup
 from omni.flux.utils.common import Event as _Event
 from omni.flux.utils.common import EventSubscription as _EventSubscription
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
@@ -1029,10 +1030,45 @@ class SetupUI(_PropertyGroupExpansionMixin):
         """
         if not value:
             self.__clear_material_menu()
-        self._material_properties_widget.show(value)  # to disable the listener
+        self._material_properties_widget.show(value and self._material_properties_frames[self.MAT_PROP_FRAME].visible)
 
     def _iter_property_group_widgets(self) -> tuple[_PropertyGroupExpansionWidget | None, ...]:
         return (self._material_properties_widget,)
+
+    async def get_property_items(self, selected_prims: list[Usd.Prim] | None = None, *, refresh: bool = False) -> list:
+        """Return current material property rows, including hidden rows and logical companions.
+
+        Args:
+            selected_prims: Current selection, or None to retain the pinned targets.
+            refresh: Whether the section needs a refresh even if its selection is unchanged.
+
+        Returns:
+            Rows from the completed property refresh, or an empty list without material targets.
+        """
+        if selected_prims is not None and (refresh or selected_prims != self._unfiltered_selected_prims):
+            self.refresh(selected_prims)
+        if not self._material_properties_frames[self.MAT_PROP_FRAME].visible:
+            return []
+        widget = self._material_properties_widget
+        task = widget.refresh_task
+        if task is None:
+            return []
+        published = await asyncio.shield(task)
+        if published is False and task is widget.refresh_task and selected_prims is None and refresh:
+            # The section may have been collapsed before the pinned rows were published.
+            widget.show(True)
+            widget.refresh()
+            task = widget.refresh_task
+            published = await asyncio.shield(task)
+        if (
+            not published
+            or task is not widget.refresh_task
+            or not self._material_properties_frames[self.MAT_PROP_FRAME].visible
+        ):
+            return []
+        return [
+            item for item in widget.property_model.get_all_items(include_hidden=True) if not isinstance(item, ItemGroup)
+        ]
 
     def subscribe_on_material_changed(self, function):
         """

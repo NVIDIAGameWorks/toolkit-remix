@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6266: Added a Job Queue Target column that shows the prims or model file of each job, and Job Queue and Asset Modifiers user guides, and updated the AI Tools guide and its screenshots.
 - REMIX-4954: Added paste diagnostics and warnings for skipped, failed, or clamped values, Paste Selected between differently named attributes of the same USD type, and source-aware texture references across layers.
 - Added `omni.flux.database.core` for shared SQLite lifecycle, sessions, migrations, and change events.
+- REMIX-6203: Added bulk material and object property override transfers from section menus, and transfers of multiple selected property rows.
 
 ### Changed
 

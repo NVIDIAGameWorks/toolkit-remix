@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 
 __all__ = ("BuildLayerTransferMenu", "USDDelegate")
 
-BuildLayerTransferMenu = Callable[[Any, Any, list[Sdf.PropertySpec], set[str], bool], None]
+BuildLayerTransferMenu = Callable[[Any, Any, dict[_Item, tuple[list[Sdf.PropertySpec], ...]], set[str], bool], None]
 
 
 @dataclasses.dataclass
@@ -88,7 +88,7 @@ class USDDelegate(_Delegate):
         Args:
             field_builders: Optional custom field builders for value widgets.
             right_aligned_labels: Whether property labels should be right aligned.
-            layer_transfer_menu_fn: Callback that adds property-layer transfer actions to the override menu.
+            layer_transfer_menu_fn: Callback that adds transfer actions using composed property stacks keyed by row.
         """
         super().__init__(field_builders=field_builders)
         self._right_aligned_labels = right_aligned_labels
@@ -507,7 +507,6 @@ class USDDelegate(_Delegate):
                 sub_layers = sub_layers.union(
                     _LayerUtils.get_all_sublayers(stage, include_session_layers=True, include_anonymous_layers=False)
                 )
-            property_stack = item.get_property_stack()
             delete_all_overrides_label = "Revert This Property Modification"
             if not enabled:
                 delete_all_overrides_label += " [DISABLED FOR THIS PROPERTY]"
@@ -533,5 +532,12 @@ class USDDelegate(_Delegate):
                     )
                     menu_item.enabled = not is_locked and enabled
             if self._layer_transfer_menu_fn:
-                self._layer_transfer_menu_fn(model, item, property_stack, sub_layers, enabled)
+                selection = self.selection
+                transfer_items = selection if item in selection else [item]
+                transfer_stacks_by_row = {
+                    candidate: tuple(candidate.get_property_stacks())
+                    for candidate in transfer_items
+                    if self._get_row_state(candidate).is_overriden and not self._is_ogn_item(candidate)
+                }
+                self._layer_transfer_menu_fn(model, item, transfer_stacks_by_row, sub_layers, enabled)
         self._context_menu_widgets[id(item)].show()

@@ -16,6 +16,7 @@
 """
 
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -62,6 +63,9 @@ _PARTICLE_GRAVITY_ATTRIBUTE = "primvars:particle:gravityForce"
 
 NUM_PIN_ICONS = 4  # Object, Material, Particles, Logic
 NUM_COLLAPSABLE_FRAMES = 7  # Object, Material, Particles, Logic, Selection Tree, Bookmark Tree, History
+_TRANSFER_ALL_MODIFICATIONS_LABEL = "Transfer All Property Modifications to Layer..."
+_TRANSFER_MATERIAL_MESH_PATH = "/RootNode/meshes/transfer_workflow_material_mesh/mesh"
+_TRANSFER_MATERIAL_SHADER_PATH = "/RootNode/Looks/transfer_workflow_material/Shader"
 _TRANSFER_WINDOW_TITLES = (
     "Transfer Modification to Layer",
     "Transfer Definition to Layer",
@@ -375,7 +379,15 @@ class TestAssetReplacementsWidget(AsyncTestCase):
         )
         self.__destroy_transfer_windows()
 
-    async def __transfer_property(self, window_title: str, target_layer: Sdf.Layer, *, text=None, tooltip=None):
+    async def __transfer_property(
+        self,
+        window_title: str,
+        target_layer: Sdf.Layer,
+        *,
+        text=None,
+        tooltip=None,
+        menu_label="Transfer This Property Modification to Layer...",
+    ):
         label = self.__label(window_title, text=text, tooltip=tooltip)
         if label is None and text is not None:
             label = await self.__scroll_to_label(window_title, text)
@@ -389,7 +401,7 @@ class TestAssetReplacementsWidget(AsyncTestCase):
         self.assertGreater(len(more_buttons), 0)
         await min(more_buttons, key=lambda image: label.center.x - image.center.x).click()
         # select_context_menu waits until the context menu is shown
-        await ui_test.select_context_menu("Transfer This Property Modification to Layer...")
+        await ui_test.select_context_menu(menu_label)
         await self.__confirm_transfer("Transfer Modification to Layer", target_layer)
 
     async def __transfer_action(self, window_title: str, target_layer: Sdf.Layer, identifier: str, menu_label: str):
@@ -448,18 +460,375 @@ class TestAssetReplacementsWidget(AsyncTestCase):
             lambda: self.__property_item_groups(widget), "Expected real property groups to be created"
         )
 
-    async def __select_header_menu_item(self, window_title, header_text, identifier, menu_label):
+    async def __open_header_menu(self, window_title, header_text, identifier):
         await self.__scroll_to_label(window_title, header_text, alignment=0.5)
         actions = self.__visible(f"{window_title}//Frame/**/Image[*].identifier=='{identifier}'")
         self.assertGreater(len(actions), 0)
         self.assertEqual(actions[0].widget.name, "More")
-
         await actions[0].click()
+        await ui_test.human_delay()
+        return actions[0], await ui_test.menu.get_context_menu()
 
-        # get_context_menu and select_context_menu wait until the context menu is shown
-        context_menu = await ui_test.menu.get_context_menu()
+    async def __select_header_menu_item(self, window_title, header_text, identifier, menu_label):
+        _, context_menu = await self.__open_header_menu(window_title, header_text, identifier)
         self.assertTrue(menu_label in context_menu.get("_"))
         await ui_test.menu.select_context_menu(menu_label, offset=ui_test.Vec2(10, 10))
+
+    @asynccontextmanager
+    async def __open_transfer_project(self, title):
+        async with open_test_project(
+            "usd/project_example/combined.usda", ext_name="lightspeed.trex.app.resources", context_name=""
+        ) as project_url:
+            project_dir = Path(project_url.path).parent
+            source = Sdf.Layer.FindOrOpen(str(project_dir / "replacements.usda"))
+            target = Sdf.Layer.FindOrOpen(str(project_dir / "transfer_workflow_target.usda"))
+            window, widget = await self.__setup_widget(title)
+            try:
+                yield window, widget, source, target
+            finally:
+                try:
+                    self.__destroy_transfer_windows()
+                    await self.__destroy(window, widget)
+                finally:
+                    omni.kit.undo.clear_stack()
+                    omni.kit.undo.clear_history()
+
+    async def test_transfer_single_row_with_referenced_definition_moves_only_override(self):
+        """Transfer only the stronger opinion of a material property composed through a reference."""
+        async with self.__open_transfer_project("test_transfer_single_row") as (window, _, source, target):
+            stage = omni.usd.get_context("").get_stage()
+            shader_path = f"{self.MATERIAL_PATH}/Shader"
+            definition_path = "/TransferWorkflowShaderDefinition"
+            attribute = stage.GetAttributeAtPath(f"{shader_path}.inputs:metallic_texture")
+            override_path = attribute.GetPath()
+            original_asset = source.GetAttributeAtPath(override_path).default
+            # Compose an eligible definition at a separate authored path beneath the local override.
+            with Usd.EditContext(stage, source):
+                definition = stage.DefinePrim(definition_path, "Shader")
+                definition.CreateAttribute(attribute.GetName(), attribute.GetTypeName()).Set(Sdf.AssetPath())
+                shader = stage.GetPrimAtPath(shader_path)
+                self.assertTrue(shader.GetReferences().AddInternalReference(definition.GetPath()))
+            definition_property_path = Sdf.Path(definition_path).AppendProperty(attribute.GetName())
+            self.assertCountEqual(
+                [override_path, definition_property_path],
+                [spec.path for spec in attribute.GetPropertyStack() if spec.layer == source],
+            )
+
+            # Transfer the single row through its modification menu and preserve the referenced source definition.
+            await self.__set_selection([self.MATERIAL_PATH])
+            await self.__expand_group(window.title, "Specular")
+            await self.__transfer_property(window.title, target, text="Metallic Map")
+            self.assertEqual(source.GetPropertyAtPath(definition_property_path).default, Sdf.AssetPath())
+            self.assertIsNone(target.GetPropertyAtPath(definition_property_path))
+            self.assertIsNone(source.GetPropertyAtPath(override_path))
+            moved_asset = target.GetAttributeAtPath(override_path).default
+            self.assertEqual(
+                target.ComputeAbsolutePath(moved_asset.path), source.ComputeAbsolutePath(original_asset.path)
+            )
+
+    async def test_transfer_single_row_with_two_materials_moves_both_opinions(self):
+        """Transfer the eligible opinion for each material represented by a common row."""
+        async with self.__open_transfer_project("test_transfer_two_materials") as (window, _, source, target):
+            stage = omni.usd.get_context("").get_stage()
+            input_name = "inputs:metallic_texture"
+            override_path = Sdf.Path(f"{self.MATERIAL_PATH}/Shader").AppendProperty(input_name)
+            texture_path = source.ComputeAbsolutePath(source.GetAttributeAtPath(override_path).default.path)
+            asset = Sdf.AssetPath(texture_path)
+            # Use the same absolute asset on the capture override and the replacement definition.
+            with Usd.EditContext(stage, source):
+                stage.GetAttributeAtPath(override_path).Set(asset)
+                shader = stage.GetPrimAtPath(_TRANSFER_MATERIAL_SHADER_PATH)
+                definition = shader.CreateAttribute(input_name, Sdf.ValueTypeNames.Asset)
+                definition.Set(asset)
+                definition.SetDisplayName("Metallic Map")
+                definition.SetDisplayGroup("Specular")
+                definition.SetHidden(False)
+            definition_path = definition.GetPath()
+            self.assertEqual(source.GetPrimAtPath(override_path.GetPrimPath()).specifier, Sdf.SpecifierOver)
+            self.assertEqual(source.GetPrimAtPath(definition_path.GetPrimPath()).specifier, Sdf.SpecifierDef)
+
+            # Transfer the common Metallic Map row for both selected materials.
+            await self.__set_selection([self.MATERIAL_PATH, _TRANSFER_MATERIAL_MESH_PATH])
+            await self.__expand_group(window.title, "Specular")
+            await self.__transfer_property(window.title, target, text="Metallic Map")
+
+            # Both independent edits must move, even though just one was authored on an over.
+            for path in (override_path, definition_path):
+                self.assertIsNone(source.GetPropertyAtPath(path))
+                moved_asset = target.GetAttributeAtPath(path).default
+                self.assertEqual(target.ComputeAbsolutePath(moved_asset.path), texture_path)
+
+    def __add_transfer_material_rows(self, source: Sdf.Layer):
+        stage = omni.usd.get_context("").get_stage()
+        shader = stage.GetPrimAtPath(_TRANSFER_MATERIAL_SHADER_PATH)
+        # Give the shader three overrides and a visible row with only a root-layer value.
+        with Usd.EditContext(stage, stage.GetRootLayer()):
+            unmodified_attribute = shader.CreateAttribute("inputs:transferWorkflowUnmodified", Sdf.ValueTypeNames.Float)
+            unmodified_attribute.Set(0.5)
+        with Usd.EditContext(stage, source):
+            for suffix, value in (("Second", 0.25), ("Third", 0.75)):
+                attribute = shader.CreateAttribute(f"inputs:transferWorkflow{suffix}", Sdf.ValueTypeNames.Float)
+                attribute.Set(value)
+                attribute.SetMetadata("displayName", f"Transfer Workflow {suffix}")
+                attribute.SetMetadata("displayGroup", "Specular")
+                attribute.SetMetadata("hidden", False)
+            unmodified_attribute.SetDisplayName("Transfer Workflow Unmodified")
+            unmodified_attribute.SetDisplayGroup("Specular")
+            unmodified_attribute.SetHidden(False)
+        unmodified_path = unmodified_attribute.GetPath()
+        unmodified_spec_before = source.GetPropertyAtPath(unmodified_path)
+        self.assertIsNotNone(unmodified_spec_before)
+        self.assertFalse(unmodified_spec_before.HasDefaultValue())
+        material_paths = tuple(
+            f"{_TRANSFER_MATERIAL_SHADER_PATH}.inputs:transferWorkflow{suffix}"
+            for suffix in ("Roughness", "Second", "Third")
+        )
+        return material_paths, unmodified_path
+
+    async def __assert_transfer_undo_redo(self, source, target, before_source, before_target):
+        moved_source, moved_target = source.ExportToString(), target.ExportToString()
+        omni.kit.undo.undo()
+        await ui_test.human_delay()
+        self.assertEqual(source.ExportToString(), before_source)
+        self.assertEqual(target.ExportToString(), before_target)
+        omni.kit.undo.redo()
+        await ui_test.human_delay()
+        self.assertEqual(source.ExportToString(), moved_source)
+        self.assertEqual(target.ExportToString(), moved_target)
+        omni.kit.undo.undo()
+        await ui_test.human_delay()
+
+    async def test_transfer_section_with_collapsed_groups_moves_all_modifications(self):
+        """Transfer each section's overrides and verify cancel, undo, and redo."""
+        for selection, header, identifier in (
+            (
+                "/RootNode/instances/inst_FEE1DEADF00D0001_0/reference_override/Cube_01",
+                "OBJECT PROPERTIES",
+                "object_properties_group_menu",
+            ),
+            (
+                _TRANSFER_MATERIAL_MESH_PATH,
+                "MATERIAL PROPERTIES",
+                "material_properties_group_menu",
+            ),
+        ):
+            with self.subTest(header=header):
+                async with self.__open_transfer_project("test_transfer_property_section") as (
+                    window,
+                    _,
+                    source,
+                    target,
+                ):
+                    material_paths, unmodified_path = self.__add_transfer_material_rows(source)
+                    object_paths = tuple(
+                        f"/RootNode/meshes/mesh_FEE1DEADF00D0001/reference_override/Cube_01.{name}"
+                        for name in ("xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale", "xformOpOrder")
+                    )
+                    paths = object_paths if header == "OBJECT PROPERTIES" else material_paths
+                    definition = Sdf.Layer.FindOrOpen(
+                        str(Path(source.realPath).parent / "sources/transfer_workflow_cube.usda")
+                    )
+                    definition_before = definition.ExportToString()
+                    unmodified_spec_before = source.GetPropertyAtPath(unmodified_path)
+                    # Collapsed property groups must participate; cancelling the dialog must change nothing.
+                    await self.__set_selection([selection])
+                    await self.__select_header_menu_item(window.title, header, identifier, "Collapse All")
+                    before_source, before_target = source.ExportToString(), target.ExportToString()
+                    values = {path: source.GetPropertyAtPath(path).default for path in paths}
+                    await self.__select_header_menu_item(
+                        window.title, header, identifier, _TRANSFER_ALL_MODIFICATIONS_LABEL
+                    )
+                    cancel = ui_test.find(
+                        "Transfer Modification to Layer//Frame/**/Button[*].identifier=='property_transfer_cancel'"
+                    )
+                    self.assertIsNotNone(cancel)
+                    await cancel.click()
+                    await self.__wait_until(
+                        lambda: not ui.Workspace.get_window("Transfer Modification to Layer").visible,
+                        "Expected Cancel to close the transfer dialog",
+                    )
+                    self.assertEqual(source.ExportToString(), before_source)
+                    self.assertEqual(target.ExportToString(), before_target)
+
+                    # Confirming the header action moves every owned override and preserves its authored value.
+                    await self.__select_header_menu_item(
+                        window.title, header, identifier, _TRANSFER_ALL_MODIFICATIONS_LABEL
+                    )
+                    await self.__confirm_transfer("Transfer Modification to Layer", target)
+                    for path, value in values.items():
+                        self.assertIsNone(source.GetPropertyAtPath(path))
+                        self.assertEqual(target.GetPropertyAtPath(path).default, value)
+                    self.assertEqual(definition.ExportToString(), definition_before)
+                    self.assertEqual(source.GetPrimAtPath(_TRANSFER_MATERIAL_SHADER_PATH).typeName, "Shader")
+                    self.assertEqual(source.GetPropertyAtPath(unmodified_path), unmodified_spec_before)
+                    self.assertIsNone(target.GetPropertyAtPath(unmodified_path))
+                    unrelated_path = "/RootNode/meshes/mesh_FEE1DEADF00D0001/TransferWorkflowLight.inputs:intensity"
+                    self.assertEqual(source.GetAttributeAtPath(unrelated_path).default, 1200)
+                    self.assertEqual(target.GetAttributeAtPath(unrelated_path).default, 2400)
+
+                    # Undo restores both complete layers; redo restores the exact transferred state as one action.
+                    await self.__assert_transfer_undo_redo(source, target, before_source, before_target)
+
+                    if header == "OBJECT PROPERTIES":
+                        # A reference-file selection must not offer the previous object's property transfers.
+                        reference_row = await self.__scroll_to_label(
+                            window.title, "transfer_workflow_cube.usda", alignment=0.5
+                        )
+                        await reference_row.click()
+                        await ui_test.human_delay()
+                        await self.__wait_until(
+                            lambda: self.__visible(f"{window.title}//Frame/**/Frame[*].identifier=='frame_mesh_ref'"),
+                            "Expected the selected reference to display file properties",
+                        )
+                        action, context_menu = await self.__open_header_menu(window.title, header, identifier)
+                        self.assertNotIn(_TRANSFER_ALL_MODIFICATIONS_LABEL, context_menu.get("_", ()))
+                        await ui_test.emulate_mouse_move_and_click(action.position - ui_test.Vec2(10, 0))
+                        await ui_test.human_delay()
+                        self.assertEqual(source.ExportToString(), before_source)
+                        self.assertEqual(target.ExportToString(), before_target)
+
+    async def test_transfer_with_selected_rows_respects_clicked_row_membership(self):
+        """Use individually clicked rows or the selected batch according to the clicked row."""
+        for clicked_name, menu_label, moved_range in (
+            ("Third", "Transfer This Property Modification to Layer...", slice(2, None)),
+            ("Roughness", "Transfer Selected Property Modifications to Layer...", slice(0, 2)),
+        ):
+            with self.subTest(clicked_row=clicked_name):
+                async with self.__open_transfer_project("test_transfer_selected_rows") as (
+                    window,
+                    widget,
+                    source,
+                    target,
+                ):
+                    material_paths, unmodified_path = self.__add_transfer_material_rows(source)
+                    unmodified_spec_before = source.GetPropertyAtPath(unmodified_path)
+                    stage = omni.usd.get_context("").get_stage()
+                    moved_paths = material_paths[moved_range]
+                    # Expand the material groups and select two overrides and one metadata-only row.
+                    await self.__set_selection([_TRANSFER_MATERIAL_MESH_PATH])
+                    await self.__select_header_menu_item(
+                        window.title, "MATERIAL PROPERTIES", "material_properties_group_menu", "Expand All"
+                    )
+                    first = await self.__scroll_to_label(window.title, "Transfer Workflow Roughness", alignment=0.5)
+                    await first.click()
+                    await ui_test.human_delay()
+                    async with ui_test.KeyDownScope(KeyboardInput.LEFT_CONTROL):
+                        second = await self.__scroll_to_label(window.title, "Transfer Workflow Second", alignment=0.5)
+                        await second.click()
+                        await ui_test.human_delay()
+                        unmodified = await self.__scroll_to_label(
+                            window.title, "Transfer Workflow Unmodified", alignment=0.5
+                        )
+                        await unmodified.click()
+                    await ui_test.human_delay()
+                    self.assertIn(
+                        Sdf.Path(unmodified_path),
+                        {
+                            prop.GetPath()
+                            for property_widget in self.__property_widgets(widget._material_properties_widget)
+                            for row in property_widget.tree_view.selection
+                            for prop in row.get_owned_properties()
+                        },
+                    )
+                    before_source, before_target = source.ExportToString(), target.ExportToString()
+                    values = {path: source.GetPropertyAtPath(path).default for path in material_paths}
+                    # The unselected row moves alone. A selected row moves the highlighted overrides together.
+                    await self.__transfer_property(
+                        window.title, target, text=f"Transfer Workflow {clicked_name}", menu_label=menu_label
+                    )
+                    for path, value in values.items():
+                        if path in moved_paths:
+                            self.assertIsNone(source.GetPropertyAtPath(path))
+                            self.assertEqual(target.GetPropertyAtPath(path).default, value)
+                        else:
+                            self.assertEqual(source.GetPropertyAtPath(path).default, value)
+                            self.assertIsNone(target.GetPropertyAtPath(path))
+                    self.assertEqual(source.GetPropertyAtPath(unmodified_path), unmodified_spec_before)
+                    self.assertIsNone(target.GetPropertyAtPath(unmodified_path))
+                    self.assertEqual(stage.GetAttributeAtPath(unmodified_path).Get(), 0.5)
+
+                    # Both the unselected single row and selected batch must occupy exactly one undo entry.
+                    await self.__assert_transfer_undo_redo(source, target, before_source, before_target)
+
+    async def test_transfer_material_section_with_selection_changes_resolves_current_or_pinned_target(self):
+        """Resolve material transfer targets through empty, collapsed, and pinned selection changes."""
+        async with self.__open_transfer_project("test_transfer_material_section_targets") as (
+            window,
+            _,
+            source,
+            target,
+        ):
+            material_paths, _ = self.__add_transfer_material_rows(source)
+            values = {path: source.GetPropertyAtPath(path).default for path in material_paths}
+            # Clearing an expanded material section keeps the action visible but disables it.
+            header = "MATERIAL PROPERTIES"
+            identifier = "material_properties_group_menu"
+            await self.__set_selection([_TRANSFER_MATERIAL_MESH_PATH])
+            before_source, before_target = source.ExportToString(), target.ExportToString()
+            await self.__set_selection([])
+            action, _ = await self.__open_header_menu(window.title, header, identifier)
+            transfer_item = next(
+                child
+                for child in ui.Inspector.get_children(ui.Menu.get_current())
+                if isinstance(child, ui.MenuItem) and child.identifier == "material_properties_transfer_all"
+            )
+            self.assertTrue(transfer_item.visible)
+            self.assertFalse(transfer_item.enabled)
+            await ui_test.emulate_mouse_move_and_click(action.position - ui_test.Vec2(10, 0))
+            await ui_test.human_delay()
+            self.assertEqual(source.ExportToString(), before_source)
+            self.assertEqual(target.ExportToString(), before_target)
+
+            # Collapsing the section and selecting a different material must use that material's overrides.
+            await self.__set_selection([_TRANSFER_MATERIAL_MESH_PATH])
+            material_header = await self.__scroll_to_label(window.title, header, alignment=0.5)
+            await material_header.click()
+            await ui_test.human_delay()
+            await self.__set_selection([self.MATERIAL_PATH])
+            other_shader_path = f"{self.MATERIAL_PATH}/Shader"
+            other_values = {spec.path: spec.default for spec in source.GetPrimAtPath(other_shader_path).attributes}
+            await self.__select_header_menu_item(window.title, header, identifier, _TRANSFER_ALL_MODIFICATIONS_LABEL)
+            await self.__confirm_transfer("Transfer Modification to Layer", target)
+            other_material_path = f"{other_shader_path}.inputs:metallic_texture"
+            self.assertIsNone(source.GetPropertyAtPath(other_material_path))
+            self.assertIsNotNone(target.GetPropertyAtPath(other_material_path))
+            for path in material_paths:
+                self.assertEqual(source.GetPropertyAtPath(path).default, values[path])
+                self.assertIsNone(target.GetPropertyAtPath(path))
+            omni.kit.undo.undo()
+            await ui_test.human_delay()
+            self.assertEqual(
+                {spec.path: spec.default for spec in source.GetPrimAtPath(other_shader_path).attributes},
+                other_values,
+            )
+            for path in material_paths:
+                self.assertEqual(source.GetPropertyAtPath(path).default, values[path])
+            self.assertEqual(target.ExportToString(), before_target)
+
+            # Pin the material, collapse the section, and clear the selection. Transfer still uses the pinned target.
+            await self.__set_selection([_TRANSFER_MATERIAL_MESH_PATH])
+            material_header = await self.__scroll_to_label(window.title, header, alignment=0.5)
+            await material_header.click()
+            await ui_test.human_delay()
+            await self.__wait_until(
+                lambda: self.__visible(f"{window.title}//Frame/**/Frame[*].identifier=='frame_material_widget'"),
+                "Expected the material to display before pinning it",
+            )
+            material_header = await self.__scroll_to_label(window.title, header, alignment=0.5)
+            pin_icons = self.__visible(f"{window.title}//Frame/**/Image[*].identifier=='property_frame_pin_icon'")
+            await min(pin_icons, key=lambda icon: abs(icon.center.y - material_header.center.y)).click()
+            await ui_test.human_delay()
+            material_header = await self.__scroll_to_label(window.title, header, alignment=0.5)
+            await material_header.click()
+            await ui_test.human_delay()
+            await self.__set_selection([])
+            await self.__select_header_menu_item(window.title, header, identifier, _TRANSFER_ALL_MODIFICATIONS_LABEL)
+            await self.__confirm_transfer("Transfer Modification to Layer", target)
+            for path in material_paths:
+                self.assertIsNone(source.GetPropertyAtPath(path))
+                self.assertEqual(target.GetPropertyAtPath(path).default, values[path])
+            self.assertIsNotNone(source.GetPropertyAtPath(other_material_path))
+            self.assertIsNone(target.GetPropertyAtPath(other_material_path))
 
     async def test_transfer_full_property_pane_workflow_uses_project_fixture_cases(self):
         object_selection_path = "/RootNode/instances/inst_FEE1DEADF00D0001_0/reference_override/Cube_01"
