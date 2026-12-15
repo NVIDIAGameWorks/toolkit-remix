@@ -162,6 +162,14 @@ the review checkout beside `project/`. The run root is not a Git repository, so 
 and the review tool stages the worker `AGENTS.md` in the run root as well. The review tool changes no ACL. Claude
 keeps `project/` as its working folder, so it never loads instructions from the reviewed checkout.
 
+### Kit SDK Sources for Reviews
+
+Review workers read Kit SDK sources from `extscache`, `kit/exts`, and `kit/extscore` in
+`_build/windows-x86_64/release` or `_build/linux-x86_64/release` of the checkout that starts the review. These sources
+let workers check Kit and USD API contracts, such as thread safety. If a folder is missing or empty, the review prints
+a warning at startup, and workers can report those checks as gaps. Before you start a review, run `build.bat -r` on
+Windows or `./build.sh -r` on Linux in the checkout.
+
 ### Review Scheduling
 
 These scheduling rules apply to every caller of the review CLI, including direct local use. `--deadline-seconds`
@@ -179,10 +187,17 @@ Worker timeouts are maximum runtimes. A queued packet can start with less time l
 timeout is clipped to the remaining stage budget. Compaction shares the remaining synthesis time with the final
 pass. All stages remain bounded by the absolute whole-run deadline, including time spent preparing workers.
 
+J01 interaction units group static import links between changed production Python files in the reviewed snapshot.
+The host records a gap if it cannot parse a file. Each unit has at most eight files. Each packet has at most three
+units. A timeout can split a packet by unit, not by file. The result counts the planned units and links in
+`coverage.interaction_units`. Static imports do not show interactions through events, USD stage data, settings, or
+caches. Thus each review also has one `J01@shared` unit that holds all changed files and has no links.
+
 A queue with pending packets, no active workers, and no admission or completion progress fails immediately with
 `SCHEDULER_STALLED`. A stage cutoff reports time still available in the whole run; it is distinct from whole-run
-deadline expiry. Deadline-exhausted packets do not split into retries. Missing required review or verification
-receipts still prevent publication of an assessment, and the immutable-checkout checks remain mandatory.
+deadline expiry. Packets with no time left do not split. Missing required review or verification receipts prevent
+publication of an assessment. A review receipt is invalid if it omits an assigned rule or J01 unit result.
+The immutable checkout checks remain mandatory.
 
 ### Specialist Roles
 

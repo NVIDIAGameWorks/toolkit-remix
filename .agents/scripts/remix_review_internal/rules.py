@@ -29,8 +29,10 @@ from .artifacts import canonical_hash
 __all__ = [
     "ASSESSMENT_POLICY_HASH",
     "ASSESSMENT_POLICY_VERSION",
+    "MATERIALITY_RESULTS",
     "RUBRIC_HASH",
     "RUBRIC_VERSION",
+    "RULE_CHECK_RESULTS",
     "SCORE_CATEGORY_BY_CLAIM_CLASS",
     "SCORE_DECIMAL_PLACES",
     "SCORE_FORMULA_VERSION",
@@ -42,15 +44,25 @@ __all__ = [
     "load_rule_registry",
     "point_pool_for_lines",
     "receipt_contract",
+    "receipt_schema_version",
 ]
 
 
 RUBRIC_VERSION = "1"
-ASSESSMENT_POLICY_VERSION = "9"
+ASSESSMENT_POLICY_VERSION = "10"
 WORKLOAD_METRIC_VERSION = "rule_change_units_v3"
 SCORE_FORMULA_VERSION = "sqrt_pool_scaled_ceiling_v1"
 SCORE_ROUNDING_MODE = "half_up"
 SCORE_DECIMAL_PLACES = 2
+RULE_CHECK_RESULTS = ("pass", "finding", "not_applicable", "gap")
+# Only a `material` upheld claim can become a finding. See packet-worker.md -> verification.
+MATERIALITY_RESULTS = ("material", "speculative", "negligible", "out_of_scope")
+_RULE_CHECKS_SCHEMA = {
+    "type": "object",
+    "properties": {result: {"type": "array", "items": {"type": "string"}} for result in RULE_CHECK_RESULTS},
+    "required": list(RULE_CHECK_RESULTS),
+    "additionalProperties": False,
+}
 SEVERITY_PENALTIES = {
     "critical": 6,
     "high": 6,
@@ -174,6 +186,17 @@ def load_rule_registry(rules_dir: Path) -> tuple[list[Rule], str]:
     return rules, canonical_hash([asdict(rule) for rule in rules])
 
 
+def receipt_schema_version(phase: str) -> int:
+    """Return the receipt schema version of one packet phase.
+
+    The review phases use version 2 because they require `rule_checks`. Verification uses version 3 because it
+    requires `materiality`. Final synthesis already used version 2.
+    """
+    if phase == "verification":
+        return 3
+    return 2 if phase in ("file-review", "scope-review", "final-synthesis") else 1
+
+
 def receipt_contract(phase: str) -> dict:
     """Return the small JSON contract expected from native workers."""
     location = {
@@ -223,7 +246,7 @@ def receipt_contract(phase: str) -> dict:
     properties = {
         "schema_version": {
             "type": "integer",
-            "const": 2 if phase in ("verification", "final-synthesis") else 1,
+            "const": receipt_schema_version(phase),
         },
         "packet_id": {"type": "string"},
         "lane": {"type": "string"},
@@ -238,88 +261,14 @@ def receipt_contract(phase: str) -> dict:
         "dependencies_read": {"type": "array", "items": {"type": "string"}},
         "notes": {"type": "string"},
     }
-    dropped = {
-        "type": "object",
-        "properties": {
-            "candidate_id": {"type": "string"},
-            "reason_code": {"type": "string", "enum": ["verifier_refuted"]},
-            "reason": {"type": "string", "minLength": 1},
-            "evidence_refs": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "kind": {"type": "string", "enum": ["verification"]},
-                        "candidate_id": {"type": "string"},
-                    },
-                    "required": ["kind", "candidate_id"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-        "required": ["candidate_id", "reason_code", "reason", "evidence_refs"],
-        "additionalProperties": False,
-    }
-    if phase not in ("file-review", "scope-review"):
+    if phase in ("file-review", "scope-review"):
+        properties["rule_checks"] = _RULE_CHECKS_SCHEMA
+    else:
         # Only review phases may originate candidates. Keep every other or retired phase
         # fail-closed without carrying a phase-specific contract.
         properties["candidates"]["maxItems"] = 0
     if phase == "final-synthesis":
-        # The final pass groups one causal defect and its manifestations without re-authoring
-        # finding prose. Ordered group primaries replace the old independent ranking; supporting
-        # test manifestations stay as evidence instead of becoming duplicate comments.
-        properties["cause_groups"] = {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "primary_candidate_id": {"type": "string"},
-                    "supporting_candidate_ids": {"type": "array", "items": {"type": "string"}},
-                    "claim_class": {
-                        "type": "string",
-                        "enum": [name for name in SCORE_CATEGORY_BY_CLAIM_CLASS if name != "unclassified"],
-                    },
-                    "causal_basis": {"type": "string", "minLength": 1},
-                },
-                "required": [
-                    "primary_candidate_id",
-                    "supporting_candidate_ids",
-                    "claim_class",
-                    "causal_basis",
-                ],
-                "additionalProperties": False,
-            },
-        }
-        properties["dropped"] = {"type": "array", "items": dropped}
-        category_assessment = {
-            "type": "object",
-            "properties": {
-                "rationale": {"type": "string", "minLength": 1},
-                "candidate_ids": {"type": "array", "items": {"type": "string"}},
-                "rule_ids": {"type": "array", "items": {"type": "string"}},
-                "locations": {"type": "array", "items": location},
-            },
-            "required": ["rationale", "candidate_ids", "rule_ids", "locations"],
-            "additionalProperties": False,
-        }
-        properties["scorecard_assessment"] = {
-            "type": "object",
-            "properties": {
-                "categories": {
-                    "type": "object",
-                    "properties": {
-                        "architecture_and_simplicity": category_assessment,
-                        "maintainability": category_assessment,
-                        "merge_readiness": category_assessment,
-                    },
-                    "required": ["architecture_and_simplicity", "maintainability", "merge_readiness"],
-                    "additionalProperties": False,
-                }
-            },
-            "required": ["categories"],
-            "additionalProperties": False,
-        }
+        properties.update(_final_synthesis_properties(location))
     if phase == "verification":
         # A verification worker falsifies deduplicated candidates and returns dispositions only.
         # The schema forbids candidates and findings outright, so an invention needs the worker
@@ -336,6 +285,7 @@ def receipt_contract(phase: str) -> dict:
                         "type": "string",
                         "enum": ["introduced_or_worsened", "pre_existing", "uncertain"],
                     },
+                    "materiality": {"type": "string", "enum": list(MATERIALITY_RESULTS)},
                     "history_match": {
                         "type": ["object", "null"],
                         "properties": {
@@ -348,7 +298,7 @@ def receipt_contract(phase: str) -> dict:
                         "additionalProperties": False,
                     },
                 },
-                "required": ["candidate_id", "disposition", "evidence", "ownership", "history_match"],
+                "required": ["candidate_id", "disposition", "evidence", "ownership", "materiality", "history_match"],
                 "additionalProperties": False,
             },
         }
@@ -396,6 +346,84 @@ def receipt_contract(phase: str) -> dict:
             "type": "object",
             "properties": properties,
             "required": list(properties),
+            "additionalProperties": False,
+        },
+    }
+
+
+def _final_synthesis_properties(location: dict) -> dict:
+    """Return the receipt properties that only the final-synthesis phase adds."""
+    dropped = {
+        "type": "object",
+        "properties": {
+            "candidate_id": {"type": "string"},
+            "reason_code": {"type": "string", "enum": ["verifier_refuted"]},
+            "reason": {"type": "string", "minLength": 1},
+            "evidence_refs": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["verification"]},
+                        "candidate_id": {"type": "string"},
+                    },
+                    "required": ["kind", "candidate_id"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["candidate_id", "reason_code", "reason", "evidence_refs"],
+        "additionalProperties": False,
+    }
+    category_assessment = {
+        "type": "object",
+        "properties": {
+            "rationale": {"type": "string", "minLength": 1},
+            "candidate_ids": {"type": "array", "items": {"type": "string"}},
+            "rule_ids": {"type": "array", "items": {"type": "string"}},
+            "locations": {"type": "array", "items": location},
+        },
+        "required": ["rationale", "candidate_ids", "rule_ids", "locations"],
+        "additionalProperties": False,
+    }
+    return {
+        # The final pass groups one causal defect and its manifestations without re-authoring
+        # finding prose. Ordered group primaries replace the old independent ranking; supporting
+        # test manifestations stay as evidence instead of becoming duplicate comments.
+        "cause_groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "primary_candidate_id": {"type": "string"},
+                    "supporting_candidate_ids": {"type": "array", "items": {"type": "string"}},
+                    "claim_class": {
+                        "type": "string",
+                        "enum": [name for name in SCORE_CATEGORY_BY_CLAIM_CLASS if name != "unclassified"],
+                    },
+                    "causal_basis": {"type": "string", "minLength": 1},
+                },
+                "required": ["primary_candidate_id", "supporting_candidate_ids", "claim_class", "causal_basis"],
+                "additionalProperties": False,
+            },
+        },
+        "dropped": {"type": "array", "items": dropped},
+        "scorecard_assessment": {
+            "type": "object",
+            "properties": {
+                "categories": {
+                    "type": "object",
+                    "properties": {
+                        "architecture_and_simplicity": category_assessment,
+                        "maintainability": category_assessment,
+                        "merge_readiness": category_assessment,
+                    },
+                    "required": ["architecture_and_simplicity", "maintainability", "merge_readiness"],
+                    "additionalProperties": False,
+                }
+            },
+            "required": ["categories"],
             "additionalProperties": False,
         },
     }

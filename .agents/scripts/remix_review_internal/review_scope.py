@@ -29,6 +29,7 @@ from .providers.base import ProviderSetupRequired, SetupIssue
 
 
 __all__ = [
+    "REGULAR_FILE_MODES",
     "ChangeEntry",
     "ForgeCheck",
     "ForgeEvidence",
@@ -47,7 +48,7 @@ __all__ = [
 
 
 _SUPPORTED_CHANGE_STATUSES = frozenset({"A", "C", "D", "M", "R", "T"})
-_REGULAR_FILE_MODES = frozenset({"100644", "100755"})
+REGULAR_FILE_MODES = frozenset({"100644", "100755"})
 _HUNK_HEADER = re.compile(rb"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 
 
@@ -496,7 +497,7 @@ def _materialize_change_artifact(
     new_mode: str,
 ) -> Path:
     """Return readable exact-revision evidence for one changed Git path."""
-    if new_path is not None and new_mode in _REGULAR_FILE_MODES:
+    if new_path is not None and new_mode in REGULAR_FILE_MODES:
         artifact_path = checkout.resolve() / new_path
         if not artifact_path.is_file():
             raise RuntimeError(f"The private review checkout is missing changed file {new_path!r}.")

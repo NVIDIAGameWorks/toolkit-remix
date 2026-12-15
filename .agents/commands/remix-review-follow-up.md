@@ -34,8 +34,10 @@ rewritten history without an additional history-related confirmation.
 - An accepted defect or a published `CLEAN` verdict is not evidence of a fix and does not authorize resolving an
   existing thread. Verify the concern normally; accepted defects remain visible. Discussion text never creates or
   revokes a saved acceptance automatically.
-- When ancestry holds, inspect only `start_sha..end_sha`, current code needed to evaluate each live claim, and direct
-  regressions. When ancestry is absent or cannot be established, compare the old MR/PR diff at `start_sha` with the
+- When ancestry holds, inspect only `start_sha..end_sha` and the current code needed to evaluate each live claim.
+  To check the base condition of a possible `BLOCKER` or `P0` concern, you may also read the affected code at the
+  exact current MR/PR base. This read does not reopen discovery.
+  When ancestry is absent or cannot be established, compare the old MR/PR diff at `start_sha` with the
   current diff at `end_sha`, each against its own exact base. Use retained artifacts, forge diff versions, or available
   Git objects; never substitute today's target base for the old one. Use patch equivalence or
   `git range-diff <old_base>..<start_sha> <current_base>..<end_sha>` where available to map changes. Missing old Git
@@ -53,25 +55,41 @@ rewritten history without an additional history-related confirmation.
   not require a full review or prove a fix.
 - Require a fresh full review only when changed scope prevents a reliable bounded follow-up; report the scope change
   with `blocked` and do not advance the checkpoint or start a full review automatically.
+- Do not run a new review of the compared changes. The full review owns discovery. Check code that was written to fix
+  a thread only against the original request of that thread, not for new edge cases of the replacement code. A
+  concern that you find while you check a thread follows the new-concern rule below.
 
 ## Allowed writes
 
 - Correctly fixed or soundly explained unresolved thread: resolve it without an announcement reply.
-- Partially fixed or still-valid thread with new evidence: post one reply and leave it unresolved.
+- Partially fixed thread: post one reply that names the part of the original request that is not done. Leave it
+  unresolved. Never add a new request, edge case, or alternative design to a thread. If the last reply in the thread
+  already names the same remaining work on the same evidence, do not reply again.
 - Unchanged still-valid or uncertain thread: leave it open without replying.
 - Already-resolved or dismissed but incorrect concern: report it locally; never reopen or recreate it.
-- New actionable regression proven to be directly introduced by the compared changes: post one inline thread on its
-  current changed line only when no same-run live or dismissed receipt covers it. Across rewritten history, require
-  evidence that it is new rather than rebased existing work or a target-branch change. If it belongs to an existing
-  concern, reply there. Report uncertain provenance or unrelated discoveries locally; do not post them as regressions.
+- New concern: report it under `Not posted` and do not post it as a thread or reply. The only exception is a concern
+  that meets all of these conditions:
+  - Its severity is `critical`, `high`, or `major` (`BLOCKER` or `P0`).
+  - The defect is absent at the current MR/PR base and present at `end_sha`. The MR/PR base is the reference. A
+    difference from `start_sha` or another earlier branch state alone does not qualify.
+  - It violates a rule in `.agents/reviews/rules/`, and the post cites that rule ID.
+  - The compared changes directly introduced it, and no same-run live or dismissed receipt covers it. Across
+    rewritten history, evidence must show that it is new, not rebased existing work or a target-branch change.
+
+  Post a qualifying concern as one new inline thread on its current changed line. Never post it as a reply in an
+  existing thread, even when that thread is on the same line. Report uncertain provenance locally.
+- `Not posted` summary: after the thread writes, post one top-level MR/PR comment, not a resolvable thread, that
+  lists each new `Not posted` concern with its severity, rule ID, location, and a one-line summary. It asks for no
+  action; it shows the approver what the follow-up found. Leave out a concern that an earlier same-run summary already
+  lists on the same evidence, and post nothing when no concern remains. Never inspect a summary as a thread.
 - Before every write or complete checkpoint, refresh discussions and verify that the live head still equals
   `end_sha`. A moved head stops writes with `head_moved` and does not advance the checkpoint.
-  On retry, use refreshed markers, receipts, and conversation to avoid repeating a reply or regression post already
-  made for this interval and evidence.
-- Add this marker to every reply or new regression thread:
+  On retry, use refreshed markers, receipts, and conversation to avoid repeating a reply, regression post, or summary
+  already made for this interval and evidence.
+- Add this marker to every reply, new regression thread, or summary:
 
   ```text
-  <!-- remix-review-follow-up run=<run-id> start=<start_sha> end=<end_sha> kind=<reply|thread> source=<thread-id|regression-index> -->
+  <!-- remix-review-follow-up run=<run-id> start=<start_sha> end=<end_sha> kind=<reply|thread|summary> source=<thread-id|regression-index|not-posted> -->
   ```
 
 - Write sequentially through the forge client; retain and verify each returned ID/link. New regression threads follow
@@ -85,8 +103,9 @@ rewritten history without an additional history-related confirmation.
 ## Required output
 
 Report both heads, whether the follow-up crossed rewritten history (or whether ancestry is unknown), the old/current
-diff bases and comparison evidence, and every live thread's reply rationale, code evidence, decision, and mapping
-uncertainty. Atomically persist one cumulative same-run `follow-up.json` beside `result.json`. Never mutate the
+diff bases and comparison evidence, every live thread's reply rationale, code evidence, decision, and mapping
+uncertainty, and each `Not posted` concern with its severity, rule ID (`none` when no rule applies), and evidence.
+Atomically persist one cumulative same-run `follow-up.json` beside `result.json`. Never mutate the
 canonical result or include the sidecar in its hash. Never alter prior scores; score comparison remains governed by
 the independent snapshot-scoring rules in `remix-review.md` and is not authorized by a follow-up request.
 
