@@ -752,6 +752,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         project_stage = MagicMock()
         project_stage.GetRootLayer.return_value.identifier = "project.usda"
         setup, viewport_api, settings = _create_renderer_readiness_fixture(startup_stage)
+        setup._type_visibility = MagicMock()
         setup._window_visible = True
         setup._active = False
         setup._docked = False
