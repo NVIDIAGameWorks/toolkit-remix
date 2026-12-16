@@ -34,6 +34,9 @@ USD-specific Stage Manager state and action widgets for RTX Remix capture editin
   workflow has a Selected Texture or Selected Mesh input, because other inputs ignore the selection.
 - `DeleteRestoreActionWidgetPlugin` applies undoable capture-reference and light-intensity edits.
 - `LightClipboardMenuPlugin` connects Stage Manager context-menu actions to the shared asset-replacement core.
+- `PrimRenameNameActionWidgetPlugin` resolves source and instance rows to the same source prim. Restore Name is enabled
+  only when that source has a project-layer nickname property, which it removes with undo support while preserving
+  nickname opinions in other layers and unrelated properties.
 - The remaining action, state, and information plugins each provide one Stage Manager column or context-menu behavior.
 
 ### ComfyUI Submission

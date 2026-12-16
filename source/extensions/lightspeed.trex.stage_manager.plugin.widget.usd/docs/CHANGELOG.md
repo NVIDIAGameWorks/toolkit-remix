@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.0.1]
+### Fixed
+- Fixed Stage Manager nickname restoration to remove only the resolved source prim's project-layer nickname with undo support and disable Restore Name when no removable project-layer property exists.
+
 ## [5.0.0]
 ### Added
 - Added an end-to-end test for the nickname on a Meshes header row.

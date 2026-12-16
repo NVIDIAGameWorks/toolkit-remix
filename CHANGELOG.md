@@ -95,6 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6353: Fixed intermittent Remix renderer startup failures when opening a project.
 - REMIX-6341: Clamp gradient color picker edits and typed keyframe positions to their bounds and display the clamped values.
 - REMIX-6097: Fixed missing spotlight cone rays after restoring a selected light by initializing rebuilt manipulators from the current selection.
+- REMIX-6200: Fixed Stage Manager nickname restoration to remove the resolved source prim's project-layer nickname with undo support and check that same source for menu enablement.
 
 ### Removed
 
