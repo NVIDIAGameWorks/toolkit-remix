@@ -19,8 +19,8 @@ from unittest import mock
 
 import omni.kit.test
 
-from ... import InMemoryGroupedKeysModel, color_gradient
-from ...color_gradient import DEFAULT_GRADIENT_COLOR, ColorGradientWidget, GradientPreview
+from omni.flux.utils.widget import InMemoryGroupedKeysModel, color_gradient
+from omni.flux.utils.widget.color_gradient import DEFAULT_GRADIENT_COLOR, ColorGradientWidget, GradientPreview
 
 __all__ = ["TestColorGradientWidgetLogic"]
 
@@ -102,6 +102,46 @@ class TestColorGradientWidgetLogic(omni.kit.test.AsyncTestCase):
                     if widget is not None:
                         widget.destroy()
                     model.destroy()
+
+    async def test_edit_swatch_out_of_range_clamps_channels_and_payload(self):
+        """Correct the swatch and commit only when the color changes."""
+        expected_color = (0.0, 1.0, 0.25, 1.0)
+        cases = (
+            ("constant_color_change", [], _payload_from_keyframes([])),
+            (
+                "keyframe_color_change",
+                [(0.5, (0.5, 0.5, 0.5, 0.5))],
+                _payload_from_keyframes([(0.5, expected_color)]),
+            ),
+            ("display_only_correction", [(0.5, expected_color)], None),
+        )
+        for title, initial, expected_commit in cases:
+            with self.subTest(title=title):
+                # Arrange
+                widget, model = self._make_widget(initial)
+                channels = [mock.Mock() for _ in range(4)]
+                for channel, value in zip(channels, (-2.0, 3.0, 0.25, 2.0)):
+                    channel.get_value_as_float.return_value = value
+                swatch = mock.Mock()
+                swatch.model.get_item_children.return_value = range(4)
+                swatch.model.get_item_value_model.side_effect = lambda index, models=channels: models[index]
+                widget._color_widget = swatch
+                with mock.patch.object(model, "commit_payload", wraps=model.commit_payload) as commit_payload:
+                    # Act
+                    widget._on_swatch_component_changed(channels[0])
+
+                # Assert
+                for channel, expected in zip(channels, expected_color):
+                    channel.set_value.assert_called_with(expected)
+                if expected_commit is None:
+                    commit_payload.assert_not_called()
+                else:
+                    commit_payload.assert_called_once_with(_GROUP_ID, expected_commit)
+                self.assertFalse(widget._ignore_swatch_change)
+                if initial:
+                    self.assertEqual(model.get_payload(_GROUP_ID)["values"], [expected_color])
+                else:
+                    self.assertEqual(widget._preview.fallback_color, expected_color)
 
     async def test_set_keyframes_replaces_sorts_or_clears_without_committing(self):
         """Replace, sort, or clear local keyframes without committing a model payload."""
