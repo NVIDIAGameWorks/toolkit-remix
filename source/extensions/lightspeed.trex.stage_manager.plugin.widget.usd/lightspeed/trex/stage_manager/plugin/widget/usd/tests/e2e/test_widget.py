@@ -104,6 +104,7 @@ from requests import Response
 class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
     FOCUS_IN_VIEWPORT_TOOLTIP_ENABLED = "Frame prim in the viewport (F)"
     FOCUS_IN_VIEWPORT_TOOLTIP_DISABLED = "The prim cannot be framed in the viewport"
+    NICKNAME_ATTRIBUTE = "nickname"
     SHARED_NICKNAME = "Shared nickname"
     UNRELATED_NICKNAME = "Unrelated nickname"
     SOURCE_NICKNAME = "Source nickname"
@@ -272,9 +273,9 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
         """Restore either row's shared source nickname with undo and redo, preserving an unrelated selection."""
         source, instances = self.__create_nickname_prims()
         root_layer = self.stage.GetRootLayer()
-        nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
+        nickname_path = source.GetPath().AppendProperty(self.NICKNAME_ATTRIBUTE)
         unrelated = self.stage.DefinePrim("/RootNode/meshes/mesh_FEDCBA0987654321", "Xform")
-        unrelated.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.UNRELATED_NICKNAME)
+        unrelated.CreateAttribute(self.NICKNAME_ATTRIBUTE, Sdf.ValueTypeNames.String).Set(self.UNRELATED_NICKNAME)
         instance_item = self.__create_nickname_item(instances[0])
         source_item = self.__create_nickname_item(source)
         model = PrimGroupsModel(context_name="")
@@ -291,7 +292,11 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
                 ("source_row", source_item),
             ):
                 with self.subTest(row_kind=row_kind):
-                    self.assertTrue(get_prim_name_core_instance(context_name="").set_nickname(instances[0].GetPath(), self.SHARED_NICKNAME))
+                    self.assertTrue(
+                        get_prim_name_core_instance(context_name="").set_nickname(
+                            instances[0].GetPath(), self.SHARED_NICKNAME
+                        )
+                    )
                     self.assertIsNotNone(root_layer.GetPropertyAtPath(nickname_path))
 
                     # Restore the clicked row even while another source is selected.
@@ -308,10 +313,10 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
                     await ui_test.human_delay()
                     for instance in instances:
                         self.assertIsNone(
-                            root_layer.GetPropertyAtPath(instance.GetPath().AppendProperty(constants.LSS_NICKNAME))
+                            root_layer.GetPropertyAtPath(instance.GetPath().AppendProperty(self.NICKNAME_ATTRIBUTE))
                         )
-                        self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
-                    self.assertEqual(unrelated.GetAttribute(constants.LSS_NICKNAME).Get(), self.UNRELATED_NICKNAME)
+                        self.assertFalse(instance.GetAttribute(self.NICKNAME_ATTRIBUTE))
+                    self.assertEqual(unrelated.GetAttribute(self.NICKNAME_ATTRIBUTE).Get(), self.UNRELATED_NICKNAME)
 
                     # Undo restores the shared nickname and makes restoration available again.
                     omni.kit.undo.undo()
@@ -319,7 +324,7 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
 
                     self.assertEqual(root_layer.GetPropertyAtPath(nickname_path).default, self.SHARED_NICKNAME)
                     for instance in instances:
-                        self.assertEqual(instance.GetAttribute(constants.LSS_NICKNAME).Get(), self.SHARED_NICKNAME)
+                        self.assertEqual(instance.GetAttribute(self.NICKNAME_ATTRIBUTE).Get(), self.SHARED_NICKNAME)
                     await self.__show_restore_name_menu(model, item, True)
                     omni.kit.context_menu.close_menu()
                     await ui_test.human_delay()
@@ -329,7 +334,7 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
 
                     self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
                     for instance in instances:
-                        self.assertFalse(instance.GetAttribute(constants.LSS_NICKNAME))
+                        self.assertFalse(instance.GetAttribute(self.NICKNAME_ATTRIBUTE))
                     await self.__show_restore_name_menu(model, item, False)
                     omni.kit.context_menu.close_menu()
                     await ui_test.human_delay()
@@ -341,10 +346,10 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
     async def test_restore_prim_nickname_ignores_empty_instance_opinion(self):
         """Restore the source nickname through an instance row while retaining its empty nickname opinion."""
         source, instances = self.__create_nickname_prims()
-        source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.SOURCE_NICKNAME)
-        instances[0].CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set("")
+        source.CreateAttribute(self.NICKNAME_ATTRIBUTE, Sdf.ValueTypeNames.String).Set(self.SOURCE_NICKNAME)
+        instances[0].CreateAttribute(self.NICKNAME_ATTRIBUTE, Sdf.ValueTypeNames.String).Set("")
         root_layer = self.stage.GetRootLayer()
-        instance_nickname_path = instances[0].GetPath().AppendProperty(constants.LSS_NICKNAME)
+        instance_nickname_path = instances[0].GetPath().AppendProperty(self.NICKNAME_ATTRIBUTE)
         item = self.__create_nickname_item(instances[0])
         model = PrimGroupsModel(context_name="")
         await arrange_windows()
@@ -359,7 +364,7 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
             )
             await ui_test.human_delay()
 
-            self.assertIsNone(root_layer.GetPropertyAtPath(source.GetPath().AppendProperty(constants.LSS_NICKNAME)))
+            self.assertIsNone(root_layer.GetPropertyAtPath(source.GetPath().AppendProperty(self.NICKNAME_ATTRIBUTE)))
             self.assertEqual(root_layer.GetPropertyAtPath(instance_nickname_path).default, "")
             await self.__show_restore_name_menu(model, item, False)
         finally:
@@ -375,15 +380,15 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
         root_layer.subLayerPaths = [replacement_layer.identifier, capture_layer.identifier]
         with Usd.EditContext(self.stage, capture_layer):
             source, instances = self.__create_nickname_prims()
-            source.CreateAttribute(constants.LSS_NICKNAME, Sdf.ValueTypeNames.String).Set(self.CAPTURE_NICKNAME)
+            source.CreateAttribute(self.NICKNAME_ATTRIBUTE, Sdf.ValueTypeNames.String).Set(self.CAPTURE_NICKNAME)
         with Usd.EditContext(self.stage, replacement_layer):
-            source.GetAttribute(constants.LSS_NICKNAME).Set(self.REPLACEMENT_NICKNAME)
-        source.GetAttribute(constants.LSS_NICKNAME).Set(self.PROJECT_NICKNAME)
+            source.GetAttribute(self.NICKNAME_ATTRIBUTE).Set(self.REPLACEMENT_NICKNAME)
+        source.GetAttribute(self.NICKNAME_ATTRIBUTE).Set(self.PROJECT_NICKNAME)
         source.CreateAttribute(self.UNRELATED_PROPERTY, Sdf.ValueTypeNames.String).Set(self.SOURCE_PROPERTY_VALUE)
         instances[0].CreateAttribute(self.UNRELATED_PROPERTY, Sdf.ValueTypeNames.String).Set(
             self.INSTANCE_PROPERTY_VALUE
         )
-        nickname_path = source.GetPath().AppendProperty(constants.LSS_NICKNAME)
+        nickname_path = source.GetPath().AppendProperty(self.NICKNAME_ATTRIBUTE)
         capture_before = capture_layer.ExportToString()
         replacement_before = replacement_layer.ExportToString()
         root_before = root_layer.ExportToString()
@@ -403,7 +408,7 @@ class TestStageManagerPluginWidget(omni.kit.test.AsyncTestCase):
             await ui_test.human_delay()
 
             self.assertIsNone(root_layer.GetPropertyAtPath(nickname_path))
-            self.assertEqual(source.GetAttribute(constants.LSS_NICKNAME).Get(), self.REPLACEMENT_NICKNAME)
+            self.assertEqual(source.GetAttribute(self.NICKNAME_ATTRIBUTE).Get(), self.REPLACEMENT_NICKNAME)
             self.assertEqual(source.GetAttribute(self.UNRELATED_PROPERTY).Get(), self.SOURCE_PROPERTY_VALUE)
             self.assertEqual(instances[0].GetAttribute(self.UNRELATED_PROPERTY).Get(), self.INSTANCE_PROPERTY_VALUE)
             self.assertEqual(capture_layer.ExportToString(), capture_before)

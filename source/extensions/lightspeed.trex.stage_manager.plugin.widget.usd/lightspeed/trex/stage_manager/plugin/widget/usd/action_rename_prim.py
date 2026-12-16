@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 
 import omni.kit.commands
 import omni.usd
-from lightspeed.common.constants import LSS_NICKNAME as _LSS_NICKNAME
 from omni import ui
 from omni.flux.prim_name.core import get_prim_name_core_instance as _get_prim_name_core_instance
 from omni.flux.stage_manager.factory.plugins import StageManagerMenuMixin as _StageManagerMenuMixin
@@ -36,6 +35,8 @@ from omni.flux.utils.common.menus import MenuItem as _MenuItem
 from omni.flux.utils.common.prims import get_proto_from_prim
 from omni.flux.utils.widget.resources import get_icons as _get_icons
 from pxr import Usd
+
+_NICKNAME_ATTRIBUTE = "nickname"
 
 if TYPE_CHECKING:
     from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem, StageManagerTreeModel
@@ -111,7 +112,7 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
 
         prim = get_proto_from_prim(prim)
         root_layer = stage.GetRootLayer()
-        prop_path = prim.GetPath().AppendProperty(_LSS_NICKNAME)
+        prop_path = prim.GetPath().AppendProperty(_NICKNAME_ATTRIBUTE)
         if not root_layer.GetPropertyAtPath(prop_path):
             return
         with Usd.EditContext(stage, root_layer):
@@ -139,7 +140,7 @@ class PrimRenameNameActionWidgetPlugin(_StageManagerStateWidgetPlugin, _StageMan
         if not prim or not prim.IsValid():
             return False
         prim = get_proto_from_prim(prim)
-        prop_path = prim.GetPath().AppendProperty(_LSS_NICKNAME)
+        prop_path = prim.GetPath().AppendProperty(_NICKNAME_ATTRIBUTE)
         return bool(stage.GetRootLayer().GetPropertyAtPath(prop_path))
 
     @classmethod

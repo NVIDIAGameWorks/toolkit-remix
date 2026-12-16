@@ -26,7 +26,6 @@ from lightspeed.trex.stage_manager.plugin.widget.usd import action_rename_prim
 from lightspeed.trex.stage_manager.plugin.widget.usd.action_rename_prim import PrimRenameNameActionWidgetPlugin
 from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroupsItem
 from omni.flux.utils.common.menus import MenuItem
-from pxr import Sdf
 
 
 class TestPrimRenameNameActionWidgetPlugin(omni.kit.test.AsyncTestCase):
@@ -67,29 +66,6 @@ class TestPrimRenameNameActionWidgetPlugin(omni.kit.test.AsyncTestCase):
 
         # Assert
         core.request_edit.assert_called_once_with(self.prim.GetPath())
-
-    async def test_restore_name_with_source_nickname_clears_clicked_instance_path(self):
-        """Clear a source nickname through the clicked instance row."""
-        # Arrange
-        self.prim.CreateAttribute("nickname", Sdf.ValueTypeNames.String).Set("Front Door")
-        instance = self.stage.DefinePrim("/World/Instances/Door", "Xform")
-        instance.GetReferences().AddInternalReference(self.prim.GetPath())
-        instance.SetInstanceable(True)
-        payload = {"item": VirtualGroupsItem("Door", data=instance)}
-        restore_name = self._get_registered_nickname_actions()[MenuItem.REMOVE_PRIM_NICENAME.value]
-        core = Mock()
-        core.has_nickname.side_effect = lambda path: path == instance.GetPath()
-        with patch.object(action_rename_prim, "_get_prim_name_core_instance", return_value=core):
-            visible = restore_name["show_fn"](payload)
-            enabled = restore_name["enabled_fn"](payload)
-
-            # Act
-            restore_name["onclick_fn"](payload)
-
-        # Assert
-        self.assertTrue(visible)
-        self.assertTrue(enabled)
-        core.clear_nickname.assert_called_once_with(instance.GetPath())
 
     @staticmethod
     def _get_registered_nickname_actions() -> dict:
