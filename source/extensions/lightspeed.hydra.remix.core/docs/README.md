@@ -23,6 +23,8 @@ Loads the HdRemix native library and exposes the renderer integration used by RT
   and normalizes known failures, such as an incompatible NVIDIA driver, before caching the user-facing message.
 - `is_remix_supported()` exposes the cached support state and message to callers. Raw native error codes remain an
   implementation detail of the support check.
+- `retry_remix_support_async()` reuses pending polling and grants one fresh frame budget if that older check times
+  out. Polling started by the retry itself gets a single budget; definitive native errors are never retried.
 - `is_remix_extern_ready()` reports when viewport-owned support discovery has finished initializing the callable
   native extern. Dependent extensions can wait on this state without starting support discovery in renderer-less
   processes.

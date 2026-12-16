@@ -87,6 +87,32 @@ class _LiveViewport:
         self.context_name = context_name
 
 
+def _create_renderer_readiness_fixture(stage):
+    """Create independent viewport and settings fixtures for renderer readiness tests."""
+    setup = _setup_ui.SetupUI.__new__(_setup_ui.SetupUI)
+    setup.viewport_id = "Viewport0"
+    viewport_api = SimpleNamespace(
+        id="Viewport0",
+        usd_context_name="",
+        hydra_engine="pxr",
+        render_mode="HdRemixRendererPlugin",
+        render_product_path="/Render/Product",
+        camera_path="/OmniverseKit_Persp",
+        frame_info={"viewport_handle": 1},
+        stage=stage,
+        set_hd_engine=MagicMock(return_value="pxr"),
+    )
+    setup._viewport_layers = SimpleNamespace(viewport_api=viewport_api)
+    settings = MagicMock()
+    settings.get_as_int.side_effect = {
+        setup._REMIX_VIEWPORT_STABLE_FRAMES_SETTING: 10,
+        setup._REMIX_VIEWPORT_STABLE_TIMEOUT_FRAMES_SETTING: 240,
+        setup._REMIX_POST_STABLE_DWELL_FRAMES_SETTING: 1,
+        setup._REMIX_TIMEOUT_FRAMES_SETTING: 500,
+    }.get
+    return setup, viewport_api, settings
+
+
 class TestSetupUI(omni.kit.test.AsyncTestCase):
     """Unit coverage for renderer-startup helpers; full viewport/widget interaction stays in E2E tests."""
 
@@ -170,13 +196,15 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
             patch(
                 "lightspeed.trex.viewports.shared.widget.setup_ui._retry_remix_support_async",
                 new=AsyncMock(return_value=15),
-            ),
+            ) as mock_retry,
+            patch.object(_setup_ui, "is_remix_timeout", return_value=False),
             patch("lightspeed.trex.viewports.shared.widget.setup_ui._show_remix_failure_dialog") as mock_dialog,
         ):
             # Act
             await setup._retry_remix_support_after_renderer_activation("stage-opened")
 
         # Assert
+        mock_retry.assert_awaited_once()
         mock_dialog.assert_called_once_with("Driver unsupported")
 
     async def test_activate_remix_viewport_renderer_when_request_is_accepted_returns_true(self):
@@ -519,7 +547,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         ready_signature = ("ready",) * 9
         activation_events = []
         expected_message = (
-            "The RTX Remix renderer is supported, but the viewport could not be initialized after two attempts. "
+            "The RTX Remix viewport could not be initialized after two attempts. "
             "Exit and restart the RTX Remix Toolkit."
         )
 
@@ -570,6 +598,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
             patch.object(setup, "_viewport_signature_ready", return_value=False),
             patch.object(setup, "_activate_remix_viewport_renderer") as mock_activate,
             patch.object(_setup_ui, "_is_remix_supported", return_value=(_RemixSupport.NOT_SUPPORTED, error_message)),
+            patch.object(_setup_ui, "is_remix_timeout", return_value=False),
             patch.object(_setup_ui, "_retry_remix_support_async", new=AsyncMock()) as mock_support_retry,
             patch.object(_setup_ui, "_show_remix_failure_dialog") as mock_dialog,
         ):
@@ -582,14 +611,17 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         mock_support_retry.assert_not_awaited()
         mock_dialog.assert_called_once_with(error_message)
 
-    async def test_activate_remix_renderer_async_resolves_waiting_support_before_classification(self):
-        """A waiting support result should finish polling before choosing the terminal dialog."""
+    async def test_activate_remix_renderer_async_unready_viewport_retries_without_support_polling(self):
+        """An unready viewport should exhaust readiness attempts before reporting a viewport failure."""
         # Arrange
         setup = _setup_ui.SetupUI.__new__(_setup_ui.SetupUI)
         setup.viewport_id = "Viewport0"
         settings = MagicMock()
         settings.get_as_int.return_value = 500
-        error_message = "The installed NVIDIA driver does not support RTX Remix."
+        error_message = (
+            "The RTX Remix viewport could not be initialized after two attempts. "
+            "Exit and restart the RTX Remix Toolkit."
+        )
 
         with (
             patch.object(_setup_ui.carb.settings, "get_settings", return_value=settings),
@@ -598,14 +630,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
             patch.object(setup, "_wait_for_stable_viewport", new=AsyncMock(return_value=None)) as mock_wait,
             patch.object(setup, "_viewport_signature_ready", return_value=False),
             patch.object(setup, "_activate_remix_viewport_renderer") as mock_activate,
-            patch.object(
-                _setup_ui,
-                "_is_remix_supported",
-                side_effect=[
-                    (_RemixSupport.WAITING_FOR_INIT, "HdRemix is initializing"),
-                    (_RemixSupport.NOT_SUPPORTED, error_message),
-                ],
-            ),
+            patch.object(_setup_ui, "_is_remix_supported", return_value=(_RemixSupport.WAITING_FOR_INIT, "")),
             patch.object(_setup_ui, "_retry_remix_support_async", new=AsyncMock(return_value=12)) as mock_support_retry,
             patch.object(_setup_ui, "_show_remix_failure_dialog") as mock_dialog,
         ):
@@ -613,10 +638,10 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
             await setup._activate_remix_renderer_async("stage-opened")
 
         # Assert
-        mock_wait.assert_awaited_once()
+        self.assertEqual(2, mock_wait.await_count)
         mock_activate.assert_not_called()
-        mock_support_retry.assert_awaited_once()
-        mock_dialog.assert_called_once_with(error_message)
+        mock_support_retry.assert_not_awaited()
+        mock_dialog.assert_called_once_with(error_message, title="RTX Remix viewport failed to initialize")
 
     async def test_activate_remix_renderer_async_skips_wait_when_support_retry_is_disabled(self):
         """The settings-only path should preserve its existing early return."""
@@ -719,6 +744,176 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         self.assertIn("omni.kit.viewport.SceneLayer", extension._TrexViewportSharedExtension__registered)
         self.assertIn("omni.kit.viewport.ViewportTools", extension._TrexViewportSharedExtension__registered)
 
+    async def test_activate_remix_renderer_project_replaces_startup_stage_restarts_and_recovers(self):
+        """OPENED must replace startup activation even when no OPENING notification cancelled it."""
+        # Arrange
+        startup_stage = MagicMock()
+        startup_stage.GetRootLayer.return_value.identifier = "anon:World0.usd"
+        project_stage = MagicMock()
+        project_stage.GetRootLayer.return_value.identifier = "project.usda"
+        setup, viewport_api, settings = _create_renderer_readiness_fixture(startup_stage)
+        setup._window_visible = True
+        setup._active = False
+        setup._docked = False
+        setup._remix_renderer_activation_task = None
+        viewport_api.updates_enabled = False
+        startup_update = asyncio.Event()
+        hold_startup_update = asyncio.get_running_loop().create_future()
+        self.addCleanup(hold_startup_update.cancel)
+
+        async def next_update():
+            """Hold startup activation until the stage transition cancels it."""
+            if viewport_api.stage is startup_stage:
+                startup_update.set()
+                await hold_startup_update
+
+        async def open_project():
+            """Replace the startup stage while its activation is waiting."""
+            setup.set_active(True)
+            startup_task = setup._remix_renderer_activation_task
+            try:
+                await startup_update.wait()
+                viewport_api.stage = None
+                viewport_api.stage = project_stage
+                viewport_api.frame_info = {"viewport_handle": 8}
+                setup._on_stage_opened(SimpleNamespace())
+                if setup._remix_renderer_activation_task is startup_task:
+                    hold_startup_update.set_result(None)
+                await setup._remix_renderer_activation_task
+                await asyncio.gather(startup_task, return_exceptions=True)
+                return startup_task
+            finally:
+                startup_task.cancel()
+                setup._remix_renderer_activation_task.cancel()
+
+        with (
+            patch.object(_setup_ui.carb.settings, "get_settings", return_value=settings),
+            patch.object(_setup_ui, "_get_event_manager_instance"),
+            patch.object(_setup_ui.omni.kit.app, "get_app") as mock_app,
+            patch.object(_setup_ui, "_is_remix_supported", return_value=(_RemixSupport.SUPPORTED, "Success")),
+            patch.object(_setup_ui, "_show_remix_failure_dialog") as mock_dialog,
+        ):
+            mock_app.return_value.next_update_async = AsyncMock(side_effect=next_update)
+
+            # Act
+            startup_task = await open_project()
+
+        # Assert
+        self.assertTrue(startup_task.cancelled())
+        self.assertIsNot(startup_task, setup._remix_renderer_activation_task)
+        self.assertTrue(setup._remix_renderer_activation_task.done())
+        viewport_api.set_hd_engine.assert_called_once_with("pxr", "HdRemixRendererPlugin")
+        project_stage.GetPrimAtPath.assert_called_with("/Render/Product")
+        mock_dialog.assert_not_called()
+
+    async def test_activate_remix_renderer_delayed_render_product_recovers_without_premature_support_poll(self):
+        """A render product arriving after the first readiness budget should still activate Remix."""
+        for support_level in (_RemixSupport.WAITING_FOR_INIT, _RemixSupport.NOT_SUPPORTED):
+            with self.subTest(support_level=support_level):
+                # Arrange
+                stage = MagicMock()
+                stage.GetRootLayer.return_value.identifier = "project.usda"
+                stage.GetPrimAtPath.return_value.IsValid.return_value = False
+                setup, viewport_api, settings = _create_renderer_readiness_fixture(stage)
+                updates = 0
+
+                async def next_update(stage=stage):
+                    """Expose the project render product just after the first stabilization timeout."""
+                    nonlocal updates
+                    updates += 1
+                    if updates == 241:
+                        stage.GetPrimAtPath.return_value.IsValid.return_value = True
+
+                with (
+                    patch.object(_setup_ui.carb.settings, "get_settings", return_value=settings),
+                    patch.object(_setup_ui.omni.kit.app, "get_app") as mock_app,
+                    patch.object(_setup_ui, "_is_remix_supported", return_value=(support_level, "")),
+                    patch.object(_setup_ui, "is_remix_timeout", return_value=True),
+                    patch.object(_setup_ui, "_retry_remix_support_async", new=AsyncMock()) as mock_support_poll,
+                    patch.object(
+                        setup, "_retry_remix_support_after_renderer_activation", new=AsyncMock()
+                    ) as mock_after,
+                    patch.object(_setup_ui, "_show_remix_failure_dialog") as mock_dialog,
+                ):
+                    mock_app.return_value.next_update_async = AsyncMock(side_effect=next_update)
+
+                    # Act
+                    await setup._activate_remix_renderer_async("stage-opened")
+
+                # Assert
+                self.assertEqual(251, updates)
+                viewport_api.set_hd_engine.assert_called_once_with("pxr", "HdRemixRendererPlugin")
+                mock_support_poll.assert_not_awaited()
+                mock_after.assert_awaited_once_with("stage-opened-automatic-retry")
+                mock_dialog.assert_not_called()
+
+    async def test_schedule_remix_renderer_pending_task_replaced_only_for_stage_opened(self):
+        """OPENED must replace stale startup work while ordinary activation remains deduplicated."""
+        for reason in ("stage-opened", "viewport-active"):
+            with self.subTest(reason=reason):
+                # Arrange
+                setup = _setup_ui.SetupUI.__new__(_setup_ui.SetupUI)
+                setup.viewport_id = "Viewport0"
+                setup._window_visible = True
+                setup._viewport_layers = SimpleNamespace(
+                    viewport_api=SimpleNamespace(stage=object(), updates_enabled=True)
+                )
+                pending = asyncio.get_running_loop().create_future()
+                replacement = asyncio.get_running_loop().create_future()
+                self.addCleanup(pending.cancel)
+                self.addCleanup(replacement.cancel)
+                setup._remix_renderer_activation_task = pending
+                with patch.object(
+                    setup, "_activate_remix_renderer_async", new=MagicMock(return_value=replacement)
+                ) as mock_activate:
+                    # Act
+                    setup._schedule_remix_renderer_activation(reason)
+
+                # Assert
+                if reason == "stage-opened":
+                    self.assertTrue(pending.cancelled())
+                    self.assertIs(replacement, setup._remix_renderer_activation_task)
+                    mock_activate.assert_called_once_with(reason, retry_support=True)
+                else:
+                    self.assertFalse(pending.done())
+                    self.assertIs(pending, setup._remix_renderer_activation_task)
+                    mock_activate.assert_not_called()
+
+    async def test_retry_remix_support_fresh_check_reports_result_without_repeating_budget(self):
+        """A completed support check reports success or failure without repeating its polling budget."""
+        for final_support in (_RemixSupport.SUPPORTED, _RemixSupport.NOT_SUPPORTED):
+            with self.subTest(final_support=final_support):
+                # Arrange
+                setup = _setup_ui.SetupUI.__new__(_setup_ui.SetupUI)
+                setup.viewport_id = "Viewport0"
+                settings = MagicMock()
+                settings.get_as_int.return_value = 500
+                timeout_message = "Remix initialization timeout (async): Waiting for Remix to initialize..."
+                with (
+                    patch.object(_setup_ui.carb.settings, "get_settings", return_value=settings),
+                    patch.object(
+                        _setup_ui,
+                        "_is_remix_supported",
+                        side_effect=[
+                            (_RemixSupport.WAITING_FOR_INIT, ""),
+                            (final_support, timeout_message),
+                        ],
+                    ),
+                    patch.object(
+                        _setup_ui, "_retry_remix_support_async", new=AsyncMock(return_value=501)
+                    ) as mock_retry,
+                    patch.object(_setup_ui, "_show_remix_failure_dialog") as mock_dialog,
+                ):
+                    # Act
+                    await setup._retry_remix_support_after_renderer_activation("stage-opened")
+
+                # Assert
+                mock_retry.assert_awaited_once_with(timeout_frames=500, reason="stage-opened for Viewport0")
+                if final_support == _RemixSupport.SUPPORTED:
+                    mock_dialog.assert_not_called()
+                else:
+                    mock_dialog.assert_called_once_with(timeout_message)
+
     async def test_stage_transition_pending_activation_cancels_and_clears_task(self):
         """Closing or opening a stage should discard activation owned by the previous stage."""
         for event_type in (_setup_ui.omni.usd.StageEventType.CLOSING, _setup_ui.omni.usd.StageEventType.OPENING):
@@ -780,15 +975,20 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         activation = asyncio.get_running_loop().create_future()
         self.addCleanup(activation.cancel)
         stage_opened = SimpleNamespace()
+        initial_activation = asyncio.get_running_loop().create_future()
+        self.addCleanup(initial_activation.cancel)
 
         with (
             patch.object(_setup_ui, "_get_event_manager_instance"),
-            patch.object(setup, "_activate_remix_renderer_async", new=MagicMock(return_value=activation)),
+            patch.object(
+                setup, "_activate_remix_renderer_async", new=MagicMock(side_effect=[initial_activation, activation])
+            ),
         ):
             # Act
             setup._on_stage_opened(stage_opened)
 
         # Assert
+        self.assertTrue(initial_activation.cancelled())
         self.assertIs(activation, setup._remix_renderer_activation_task)
         self.assertFalse(activation.done())
         self.assertTrue(viewport_api.updates_enabled)

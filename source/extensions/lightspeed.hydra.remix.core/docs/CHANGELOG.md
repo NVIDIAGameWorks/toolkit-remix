@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.8.5]
+### Fixed
+- Granted a fresh support polling budget only after a reused pending check times out.
+
 ## [0.8.4]
 ### Added
 - Exposed process-local Remix extern readiness and native DLSS Neural Rendering capability state to dependent Toolkit extensions without initiating renderer support polling.

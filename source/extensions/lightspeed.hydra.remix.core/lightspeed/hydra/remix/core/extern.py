@@ -539,6 +539,15 @@ def reset_remix_support_for_retry(reason: str = ""):
 
 
 async def retry_remix_support_async(timeout_frames: int = 500, reason: str = "") -> int:
+    """Retry support with one fresh budget if an already pending check times out.
+
+    Args:
+        timeout_frames: Frame budget for newly started support polling.
+        reason: Context included in retry diagnostics.
+
+    Returns:
+        Total frames reported by the reused and newly started support checks.
+    """
     support_level, error_message = is_remix_supported()
     if support_level == RemixSupport.SUPPORTED:
         carb.log_info("[lightspeed.hydra.remix.core] HdRemix is already supported; skipping retry.")
@@ -549,8 +558,13 @@ async def retry_remix_support_async(timeout_frames: int = 500, reason: str = "")
         )
         return 0
 
+    reused_pending_check = _support_check_task is not None and not _support_check_task.done()
     reset_remix_support_for_retry(reason)
-    return await load_remix_extern_async(timeout_frames=timeout_frames)
+    frames_passed = await load_remix_extern_async(timeout_frames=timeout_frames)
+    if reused_pending_check and is_remix_timeout():
+        reset_remix_support_for_retry(reason)
+        frames_passed += await load_remix_extern_async(timeout_frames=timeout_frames)
+    return frames_passed
 
 
 def safe_remix_extern() -> RemixExtern:

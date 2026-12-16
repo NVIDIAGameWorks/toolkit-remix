@@ -286,6 +286,74 @@ class TestExtern(omni.kit.test.AsyncTestCase):
                 reset_mock.assert_not_called()
                 load_mock.assert_not_awaited()
 
+    async def test_retry_remix_support_fresh_timeout_uses_one_budget(self):
+        """Fresh polling gets one budget, including when replacing a completed timeout."""
+        for previous_timeout in (False, True):
+            with self.subTest(previous_timeout=previous_timeout):
+                # Arrange
+                _extern._hdremix_support_level = _extern.RemixSupport.WAITING_FOR_INIT
+                _extern._support_check_task = None
+                if previous_timeout:
+                    _extern._hdremix_support_level = _extern.RemixSupport.NOT_SUPPORTED
+                    _extern._hdremix_error_message = "Remix initialization timeout (async)"
+                    _extern._support_check_task = asyncio.get_running_loop().create_future()
+                    _extern._support_check_task.set_result(1)
+                app = SimpleNamespace(next_update_async=AsyncMock())
+                with (
+                    patch.object(
+                        _extern.RemixExtern,
+                        "check_support",
+                        return_value=(_extern.RemixSupport.WAITING_FOR_INIT, "Waiting"),
+                    ) as support_mock,
+                    patch.object(_extern.omni.kit.app, "get_app", return_value=app),
+                    patch.object(_extern.carb, "log_error") as error_mock,
+                ):
+                    # Act
+                    frames_passed = await _extern.retry_remix_support_async(timeout_frames=2)
+
+                # Assert
+                self.assertEqual(3, frames_passed)
+                self.assertEqual(3, support_mock.call_count)
+                error_mock.assert_called_once_with("Remix initialization timeout (async): Waiting")
+                self.assertTrue(_extern.is_remix_timeout())
+
+    async def test_retry_remix_support_pending_check_receives_fresh_budget_only_after_timeout(self):
+        """Reused polling can time out once before a fresh bounded check succeeds or fails."""
+        cases = (
+            (_extern.RemixSupport.WAITING_FOR_INIT, _extern.RemixSupport.WAITING_FOR_INIT, 4, 2),
+            (_extern.RemixSupport.WAITING_FOR_INIT, _extern.RemixSupport.SUPPORTED, 2, 1),
+            (_extern.RemixSupport.NOT_SUPPORTED, _extern.RemixSupport.WAITING_FOR_INIT, 1, 0),
+        )
+        for initial_support, final_support, expected_frames, expected_timeouts in cases:
+            with self.subTest(initial_support=initial_support, final_support=final_support):
+                # Arrange
+                _extern._hdremix_support_level = _extern.RemixSupport.WAITING_FOR_INIT
+                _extern._hdremix_error_message = "Waiting"
+                _extern._support_check_task = asyncio.create_task(
+                    _extern._load_remix_extern_impl(is_async=True, timeout_frames=0)
+                )
+                support_results = [(initial_support, "Initial check")] + [(final_support, "Fresh check")] * 3
+                app = SimpleNamespace(next_update_async=AsyncMock())
+                with (
+                    patch.object(_extern.RemixExtern, "check_support", side_effect=support_results) as support_mock,
+                    patch.object(_extern.omni.kit.app, "get_app", return_value=app),
+                    patch.object(_extern, "remix_extern_init"),
+                    patch.object(_extern.carb, "log_error") as error_mock,
+                ):
+                    # Act
+                    frames_passed = await _extern.retry_remix_support_async(timeout_frames=2)
+
+                # Assert
+                self.assertEqual(expected_frames, frames_passed)
+                self.assertEqual(expected_frames, support_mock.call_count)
+                self.assertEqual(expected_timeouts, error_mock.call_count)
+                self.assertEqual(
+                    _extern.RemixSupport.NOT_SUPPORTED
+                    if final_support == _extern.RemixSupport.WAITING_FOR_INIT
+                    else final_support,
+                    _extern._hdremix_support_level,
+                )
+
     async def test_load_remix_extern_when_called_from_running_loop_raises_async_api_guidance(self):
         """Blocking loading reports the asynchronous API when called in a running loop."""
         # Arrange

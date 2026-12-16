@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-4901: Require a valid capture after opening a project, offer repair through the Project Wizard, and unload to Home when repair is cancelled.
 - REMIX-6582: Fixed Remove Material Override in the material panel deleting the material the object renders with, such as a parent's override or a shared material, instead of the object's own override
 - REMIX-6372: Stage Manager Search and grouped tree sorting use displayed row labels, including visible nicknames.
+- REMIX-6353: Fixed intermittent Remix renderer startup failures when opening a project.
 
 ### Removed
 

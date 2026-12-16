@@ -14,7 +14,7 @@ camera-mutating action is canceled and a warning explains that the capture game 
 - Consume context-bound frame requests, route them to the matching viewport instance, and answer whether it framed.
 - Host the viewport/Properties pane splitter and keep the Properties pane at least 240 pixels wide.
 - Coordinate viewport layers, tools, statistics, activation, and renderer startup behavior.
-- Retry supported viewport initialization once and report terminal startup failures through an Exit-only dialog.
+- Retry viewport initialization once and report terminal startup failures through an Exit-only dialog.
 - Protect capture game-camera source data while still allowing mutating camera workflows through perspective copies.
 
 ## Non-Responsibilities
@@ -29,7 +29,11 @@ camera-mutating action is canceled and a warning explains that the capture game 
   Hidden or inactive viewports cancel pending renderer initialization; re-enabling updates starts initialization when
   a stage is already open.
   Startup follows the stage lifetime: `SetupUI` cancels its pending activation task when a stage starts closing or
-  opening and starts a fresh attempt once the new stage opens.
+  opening. A stage-opened request replaces any pending activation even if the earlier transition was missed.
+  Viewport readiness and activation receive at most two attempts; renderer support polling starts only after an
+  accepted activation request. The core support helper grants a fresh polling budget only when a reused in-flight
+  check times out; a fresh check timing out or a definitive native error terminates
+  initialization.
 - `MainViewportWindow` creates its viewport content lazily when the window is shown.
 - `TrexViewportSharedExtension` routes frame requests by USD context before delegating camera-safe framing to `SetupUI`,
   and answers with its result, or None when no viewport shows the context.
