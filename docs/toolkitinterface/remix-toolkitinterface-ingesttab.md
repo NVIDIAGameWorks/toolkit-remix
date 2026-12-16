@@ -43,6 +43,14 @@ models, not mesh normals. Changing the convention requires ingesting the models 
 | 22  | Stop                         | Stop the Model Ingestion                                                              |
 | 23  | Viewport                     | View the Model Ingestion                                                              |
 
+### Library Assets
+
+Choose **Add from library** to open the modal **Remix Assets** window. Browse or search for assets, select them, and
+choose **Add selection** to add them to the input list. **Close window on add** is checked by default; uncheck it to
+keep browsing after adding assets.
+
+Known incompatible assets are hidden from browsing and search using a bundled static exclusion list.
+
 ## Material Ingestion
 
 ![Material Ingestion](../data/images/remix-ingestion-materials-001.png)

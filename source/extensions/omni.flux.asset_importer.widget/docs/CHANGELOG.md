@@ -2,6 +2,14 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.8.0]
+### Added
+- Filtered known incompatible Asset Library assets from browsing and search using a bundled static exclusion list.
+
+### Fixed
+- Prevented excluded Asset Library assets from being added through Shift-range selection.
+- Excluded ten Asset Library assets that consistently log a source metadata hashing error during ingestion.
+
 ## [2.7.2]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).
