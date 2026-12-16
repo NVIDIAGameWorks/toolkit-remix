@@ -21,6 +21,7 @@ and spotlight-cone controls in the active viewport.
 ## Architecture
 
 - `LightManipulatorLayer` owns viewport-layer lifecycle, selection tracking, carb-setting subscriptions, and manipulator creation.
+- Rebuilt manipulators read the current selection immediately so selected lights retain their controls and cone wireframes after hierarchy changes.
 - `AbstractLightModel` and subclasses read and author USD light attributes. `ShapingMixin` reads authored shaping cone attributes directly so property-panel-authored spotlights work even when the API schema was not formally applied.
 - `AbstractLightManipulator` and subclasses build the `omni.ui.scene` geometry for each light type.
 - `compute_luminance` and `compute_threshold_distance` convert light color, temperature, exposure, intensity, radius, and cone threshold into spotlight-cone display distance.

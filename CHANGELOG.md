@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6372: Stage Manager Search and grouped tree sorting use displayed row labels, including visible nicknames.
 - REMIX-6353: Fixed intermittent Remix renderer startup failures when opening a project.
 - REMIX-6341: Clamp gradient color picker edits and typed keyframe positions to their bounds and display the clamped values.
+- REMIX-6097: Fixed missing spotlight cone rays after restoring a selected light by initializing rebuilt manipulators from the current selection.
 
 ### Removed
 

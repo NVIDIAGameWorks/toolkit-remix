@@ -160,8 +160,8 @@ class AbstractLightModel(sc.AbstractManipulatorModel):
         # Track selection change
         self._stage_event_sub = get_eventdispatcher().observe_event(
             event_name=self._usd_context.stage_event_name(omni.usd.StageEventType.SELECTION_CHANGED),
-            on_event=lambda _: self._on_kit_selection_changed(),
-            observer_name="lightspeed.ui_scene.light_manipulator:AbstractLightModel._on_kit_selection_changed",
+            on_event=lambda _: self.refresh_selection(),
+            observer_name="lightspeed.ui_scene.light_manipulator:AbstractLightModel.refresh_selection",
         )
 
     def __del__(self):
@@ -432,7 +432,7 @@ class AbstractLightModel(sc.AbstractManipulatorModel):
             return self.__redirect_path
         return prim_path
 
-    def _on_kit_selection_changed(self):
+    def refresh_selection(self):
         """Refresh the light using native selection membership for its instance path."""
         # selection change, reset it for now
         self._light = None

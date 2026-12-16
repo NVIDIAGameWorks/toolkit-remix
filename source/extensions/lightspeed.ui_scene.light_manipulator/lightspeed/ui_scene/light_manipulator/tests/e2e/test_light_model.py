@@ -73,7 +73,7 @@ class TestLightModel(OmniUiTest):
         mock_viewport_layer.create_manipulator("/TestLight", MockManip(disk_model))
         # mock selecting a light
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/TestLight"], True)
-        disk_model._on_kit_selection_changed()
+        disk_model.refresh_selection()
 
         with self.subTest("Test setting just the model, and reverting via updating from USD"):
             # set only the model item (not USD)
@@ -158,7 +158,7 @@ class TestLightModel(OmniUiTest):
         )
         mock_viewport_layer.create_manipulator("/SpotDisk", MockManip(model))
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/SpotDisk"], True)
-        model._on_kit_selection_changed()
+        model.refresh_selection()
         model.update_from_prim()
 
         self.assertEqual(model.cone_angle.value, 30.0)
@@ -208,7 +208,7 @@ class TestLightModel(OmniUiTest):
         )
         mock_viewport_layer.create_manipulator("/SpotDiskSoft", MockManip(model))
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/SpotDiskSoft"], True)
-        model._on_kit_selection_changed()
+        model.refresh_selection()
         model.update_from_prim()
 
         self.assertAlmostEqual(model.softness.value, 0.25)
@@ -225,7 +225,7 @@ class TestLightModel(OmniUiTest):
         )
         mock_viewport_layer.create_manipulator("/SpotDiskNoSoft", MockManip(model))
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/SpotDiskNoSoft"], True)
-        model._on_kit_selection_changed()
+        model.refresh_selection()
         model.update_from_prim()
 
         self.assertEqual(model.softness.value, 0.0)
@@ -263,7 +263,7 @@ class TestLightModel(OmniUiTest):
         )
         mock_viewport_layer.create_manipulator("/SpotDiskRemove", MockManip(model))
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/SpotDiskRemove"], True)
-        model._on_kit_selection_changed()
+        model.refresh_selection()
         model.update_from_prim()
         self.assertAlmostEqual(model.cone_angle.value, 30.0)
 
@@ -321,7 +321,7 @@ class TestLightModel(OmniUiTest):
         )
         mock_viewport_layer.create_manipulator("/SpotDiskDrag", MockManip(model))
         omni.usd.get_context().get_selection().set_selected_prim_paths(["/SpotDiskDrag"], True)
-        model._on_kit_selection_changed()
+        model.refresh_selection()
         model.update_from_prim()
         self.assertAlmostEqual(model.cone_angle.value, 30.0)
 

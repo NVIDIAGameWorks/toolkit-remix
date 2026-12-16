@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+import asyncio
 from unittest.mock import MagicMock
 
 import carb
@@ -102,6 +103,43 @@ class TestLightLayer(OmniUiTest):
 
             self.assertIsNotNone(current_model.light)
             self.assertIsNone(previous_model.light)
+        finally:
+            layer.destroy()
+
+    async def test_layer_rebuild_preserves_selected_spotlight(self):
+        """Keep a selected spotlight active when a hierarchy change rebuilds its manipulator."""
+        spotlight_path = "/Spotlight"
+        polling_timeout = 10
+        viewport_api = ViewportAPI("", 0, lambda: 0)
+        layer = LightManipulatorLayer({"viewport_api": viewport_api})
+        context = omni.usd.get_context("")
+
+        async def wait_until(predicate):
+            while not predicate():
+                await get_app().next_update_async()
+
+        try:
+            # Add a spotlight and wait for the layer to discover it.
+            light = UsdLux.DiskLight.Define(self.stage, spotlight_path)
+            UsdLux.ShapingAPI.Apply(light.GetPrim()).CreateShapingConeAngleAttr(30.0)
+            await asyncio.wait_for(wait_until(lambda: spotlight_path in layer.manipulators), timeout=polling_timeout)
+
+            # Select it and confirm the model follows the selected light.
+            context.get_selection().set_selected_prim_paths([spotlight_path], True)
+            previous_model = layer.manipulators[spotlight_path].model
+            await asyncio.wait_for(wait_until(lambda: previous_model.light is not None), timeout=polling_timeout)
+
+            # Adding another light rebuilds the layer without changing the selection.
+            execute("CreatePrim", prim_path="/OtherLight", prim_type="DiskLight", select_new_prim=False)
+            await asyncio.wait_for(
+                wait_until(lambda: layer.manipulators[spotlight_path].model is not previous_model),
+                timeout=polling_timeout,
+            )
+
+            # The replacement model must already follow the spotlight without reselection.
+            self.assertTrue(context.get_selection().is_prim_path_selected(spotlight_path))
+            self.assertIsNotNone(layer.manipulators[spotlight_path].model.light)
+            self.assertEqual(layer.manipulators[spotlight_path].model.get_prim_path(), spotlight_path)
         finally:
             layer.destroy()
 
