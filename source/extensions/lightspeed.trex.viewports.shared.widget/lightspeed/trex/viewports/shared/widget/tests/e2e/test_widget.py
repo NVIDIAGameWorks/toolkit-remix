@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -28,6 +29,11 @@ import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
 from lightspeed.common.constants import GlobalEventNames
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
+from lightspeed.hydra.remix.core import REMIX_HYDRA_ENGINE_NAME
+from lightspeed.hydra.remix.core import REMIX_RENDER_MODE
+from lightspeed.hydra.remix.core import RemixSupport
+from lightspeed.hydra.remix.core import is_remix_extern_ready
+from lightspeed.hydra.remix.core.extern import RemixExtern
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
 from lightspeed.trex.contexts.setup import Contexts as _TrexContext
 from lightspeed.trex.viewports.shared.widget import create_instance as _create_viewport_instance
@@ -38,13 +44,15 @@ from omni.kit import ui_test
 from omni.kit.ui_test import Vec2
 from omni.kit.widget.prompt import PromptManager as _PromptManager
 from omni.ui.tests.test_base import OmniUiTest
-from pxr import UsdGeom
+from pxr import UsdGeom, UsdRender
 
 if TYPE_CHECKING:
     from lightspeed.trex.viewports.shared.widget.setup_ui import SetupUI as _ViewportSetupUI
 
 WINDOW_HEIGHT = 1000
 WINDOW_WIDTH = 1436
+
+_PROJECT_FIXTURE_PATH = "usd/project_example/combined.usda"
 
 _CONTEXT_NAME = "TestSharedViewportContextA"
 _CONTEXT_2_NAME = "TestSharedViewportContextB"
@@ -56,7 +64,7 @@ class TestSharedViewportWidget(OmniUiTest):
     async def setUp(self):
         await super().setUp()
         usd_context_1 = self.__ensure_context(_CONTEXT_NAME)
-        await usd_context_1.open_stage_async(_get_test_data("usd/project_example/combined.usda"))
+        await usd_context_1.open_stage_async(_get_test_data(_PROJECT_FIXTURE_PATH))
         await self.__wait_stage_loading(usd_context_1)
         usd_context_2 = self.__ensure_context(_CONTEXT_2_NAME)
         await usd_context_2.open_stage_async(_get_test_data("usd/project_example/ingested_assets/source/cube.usda"))
@@ -166,6 +174,52 @@ class TestSharedViewportWidget(OmniUiTest):
             if "snap" in widget_name:
                 count += 1
         return count
+
+    async def test_activate_project_after_startup_stage_has_render_product_and_native_remix_ready(self):
+        """Open a project during viewport startup and verify real render-product and native readiness."""
+        # Start from a real anonymous stage, as Kit does before a project replaces the startup scene.
+        context = omni.usd.get_context(_CONTEXT_NAME)
+        await context.new_stage_async()
+        self.assertTrue(context.get_stage().GetRootLayer().anonymous)
+        window = ui.Window("TestRemixProjectStartup", width=WINDOW_WIDTH, height=WINDOW_HEIGHT)
+        with window.frame:
+            widget = _create_viewport_instance(_CONTEXT_NAME)
+
+        async def wait_for_activation():
+            """Wait for the current stage's activation to finish without driving renderer initialization."""
+            while True:
+                task = widget._remix_renderer_activation_task
+                if task is not None and task.done() and not task.cancelled():
+                    task.result()
+                    return
+                await omni.kit.app.get_app().next_update_async()
+
+        try:
+            # Show the viewport and immediately open the committed project, without waiting for anonymous-stage
+            # rendering or using a renderer-menu/minimize workaround.
+            widget.show(True)
+            self.assertIsNotNone(widget._remix_renderer_activation_task)
+            self.assertFalse(widget._remix_renderer_activation_task.done())
+            opened, error = await context.open_stage_async(_get_test_data(_PROJECT_FIXTURE_PATH))
+            self.assertTrue(opened, error)
+            await asyncio.wait_for(wait_for_activation(), timeout=60)
+
+            # The replacement stage must own a real render product and keep Remix selected for this viewport.
+            viewport_api = widget.viewport_api
+            stage = context.get_stage()
+            self.assertFalse(stage.GetRootLayer().anonymous)
+            self.assertEqual(stage, viewport_api.stage)
+            render_product = UsdRender.Product.Get(stage, viewport_api.render_product_path)
+            self.assertTrue(render_product, f"No valid UsdRender.Product at {viewport_api.render_product_path}")
+            self.assertEqual(REMIX_HYDRA_ENGINE_NAME, viewport_api.hydra_engine)
+            self.assertEqual(REMIX_RENDER_MODE, viewport_api.render_mode)
+
+            # Query the native DLL directly: cached support or configured renderer names alone cannot prove readiness.
+            support, diagnostic = RemixExtern.check_support()
+            self.assertEqual(RemixSupport.SUPPORTED, support, diagnostic)
+            self.assertTrue(is_remix_extern_ready(), "The application did not initialize the Remix extern")
+        finally:
+            await self.__destroy(window, [widget])
 
     async def test_terminal_remix_failure_dialog_requests_quit_for_each_dismissal_path(self):
         """Request app exit for every user-visible way to dismiss a terminal Remix failure."""

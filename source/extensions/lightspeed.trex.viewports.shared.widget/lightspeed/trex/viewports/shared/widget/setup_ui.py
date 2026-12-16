@@ -34,6 +34,7 @@ from lightspeed.hydra.remix.core import REMIX_RENDER_MODE as _HDREMIX_RENDER_MOD
 from lightspeed.hydra.remix.core import REMIX_RENDERERS_SETTING as _HDREMIX_RENDERERS_SETTING
 from lightspeed.hydra.remix.core import RemixSupport as _RemixSupport
 from lightspeed.hydra.remix.core import is_remix_supported as _is_remix_supported
+from lightspeed.hydra.remix.core import is_remix_timeout
 from lightspeed.hydra.remix.core import retry_remix_support_async as _retry_remix_support_async
 from lightspeed.trex.app.style import update_viewport_menu_style
 from lightspeed.trex.utils.common.camera import ensure_editable_camera_for_navigation as _ensure_editable_camera
@@ -55,6 +56,7 @@ _SHOW_REMIX_SUPPORT_POPUP_SETTING = "/exts/lightspeed/hydra/remix/showpopup"
 _REMIX_FAILURE_DIALOG_SHOWN = False
 _PROPERTY_PANEL_MIN_WIDTH = 240
 _PROPERTY_VIEWPORT_SPLITTER_WIDTH = 12
+_STAGE_OPENED_REASON = "stage-opened"
 
 
 def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Renderer failed to initialize") -> bool:
@@ -316,7 +318,7 @@ class SetupUI(_WorkspaceWidget):
             _event: Unused stage open event.
         """
         self.set_active(True)
-        self._schedule_remix_renderer_activation("stage-opened")
+        self._schedule_remix_renderer_activation(_STAGE_OPENED_REASON)
 
     def _cancel_remix_renderer_activation(self):
         """Cancel renderer activation that belongs to the stage that closes or is replaced."""
@@ -330,12 +332,15 @@ class SetupUI(_WorkspaceWidget):
             return
         task = self._remix_renderer_activation_task
         if task is not None and not task.done():
-            carb.log_info(
-                "[lightspeed.trex.viewports.shared.widget] "
-                f"HdRemix renderer activation already scheduled for {self.viewport_id}; "
-                f"skipping duplicate request from {reason}."
-            )
-            return
+            if reason == _STAGE_OPENED_REASON:
+                task.cancel()
+            else:
+                carb.log_info(
+                    "[lightspeed.trex.viewports.shared.widget] "
+                    f"HdRemix renderer activation already scheduled for {self.viewport_id}; "
+                    f"skipping duplicate request from {reason}."
+                )
+                return
         self._remix_renderer_activation_task = asyncio.ensure_future(
             self._activate_remix_renderer_async(reason, retry_support=retry_support)
         )
@@ -470,7 +475,7 @@ class SetupUI(_WorkspaceWidget):
         return None
 
     async def _activate_remix_renderer_async(self, reason: str, retry_support: bool = True):
-        """Activate HdRemix with one retry for a supported viewport failure.
+        """Activate HdRemix after viewport readiness, with one viewport retry.
 
         When retry_support is False, activation stops after applying renderer settings.
         Terminal support or viewport failures show an Exit-only dialog.
@@ -516,23 +521,8 @@ class SetupUI(_WorkspaceWidget):
                 return
 
             support_level, error_message = _is_remix_supported()
-            if support_level == _RemixSupport.WAITING_FOR_INIT:
-                timeout_frames = settings.get_as_int(self._REMIX_TIMEOUT_FRAMES_SETTING) or 500
-                frames_passed = await _retry_remix_support_async(
-                    timeout_frames=timeout_frames,
-                    reason=f"{attempt_reason} for {self.viewport_id}",
-                )
-                carb.log_info(
-                    "[lightspeed.trex.viewports.shared.widget] "
-                    f"HdRemix support resolution for {self.viewport_id} during {attempt_reason} "
-                    f"took {frames_passed} frame(s)."
-                )
-                support_level, error_message = _is_remix_supported()
-
-            if support_level == _RemixSupport.NOT_SUPPORTED:
+            if support_level == _RemixSupport.NOT_SUPPORTED and not is_remix_timeout():
                 _show_remix_failure_dialog(error_message)
-                return
-            if support_level != _RemixSupport.SUPPORTED:
                 return
             if attempt == 0:
                 carb.log_warn(
@@ -543,13 +533,14 @@ class SetupUI(_WorkspaceWidget):
                 continue
 
             _show_remix_failure_dialog(
-                "The RTX Remix renderer is supported, but the viewport could not be initialized after two attempts. "
+                "The RTX Remix viewport could not be initialized after two attempts. "
                 "Exit and restart the RTX Remix Toolkit.",
                 title="RTX Remix viewport failed to initialize",
             )
             return
 
     async def _retry_remix_support_after_renderer_activation(self, reason: str):
+        """Check native support after activation and report a terminal failure."""
         support_level, _error_message = _is_remix_supported()
         if support_level == _RemixSupport.SUPPORTED:
             return
