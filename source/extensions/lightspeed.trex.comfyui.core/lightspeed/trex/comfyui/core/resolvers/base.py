@@ -71,6 +71,7 @@ class ValueResolver(PluginBase, Generic[ResolvedValueT], abc.ABC):
 
     name: ClassVar[str]
     label: ClassVar[str]
+    description: ClassVar[str] = "Resolve a value for this workflow input."
     remix_types: ClassVar[tuple[RemixType, ...]] = ()
     native_types: ClassVar[tuple[type, ...]] = ()
     is_fallback: ClassVar[bool] = False

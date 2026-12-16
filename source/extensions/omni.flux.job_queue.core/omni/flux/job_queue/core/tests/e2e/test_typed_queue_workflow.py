@@ -732,6 +732,56 @@ class TestTypedQueueWorkflow(omni.kit.test.AsyncTestCase):
             await executor.shutdown()
             registry.destroy()
 
+    async def test_delete_graph_keeps_a_regular_file_at_its_publication_path(self):
+        """A file that replaced a published folder stays readable at its path and is reported as retained."""
+        # Arrange
+        project = pathlib.Path(self._temporary_directory.name) / "project"
+        publication = project / "published"
+        project.mkdir(parents=True)
+        publication.write_text("Replacement file.", encoding="utf-8")
+        handle = self._interface.submit(_PublishedFileJob(name="Published file", output_directory=str(publication)))[0]
+        snapshot = UsageSnapshot.from_urls(verified_roots=(str(project),))
+
+        # Act
+        retained = self._interface.delete_graphs((handle.graph_id,), snapshot)
+
+        # Assert
+        self.assertEqual(retained, (publication,))
+        self.assertEqual(publication.read_text(encoding="utf-8"), "Replacement file.")
+        self.assertEqual(self._interface.get_graph_snapshots(), [])
+
+    async def test_delete_graph_retains_publications_and_their_parent_when_inspection_fails_after_commit(self):
+        """Inspection errors after the deletion commits keep the sibling folders and their selected parent."""
+        # Arrange
+        project = pathlib.Path(self._temporary_directory.name) / "project"
+        parent = project / "published"
+        publications = (parent / "first", parent / "second")
+        for publication in publications:
+            publication.mkdir(parents=True)
+            (publication / "result.txt").write_text(PUBLISHED_TEXT, encoding="utf-8")
+        handles = [
+            self._interface.submit(_PublishedFileJob(name=directory.name, output_directory=str(directory)))[0]
+            for directory in (parent, *publications)
+        ]
+        snapshot = UsageSnapshot.from_urls(verified_roots=(str(project),))
+        is_dir = pathlib.Path.is_dir
+
+        def fail_publication_inspection(path: pathlib.Path, *args, **kwargs) -> bool:
+            """Fail only the post-commit type checks of the nested publications."""
+            if path in publications:
+                raise OSError("share unavailable")
+            return is_dir(path, *args, **kwargs)
+
+        # Act
+        with mock.patch.object(pathlib.Path, "is_dir", fail_publication_inspection):
+            retained = self._interface.delete_graphs([handle.graph_id for handle in handles], snapshot)
+
+        # Assert
+        self.assertCountEqual(retained, (*publications, parent))
+        for publication in publications:
+            self.assertEqual((publication / "result.txt").read_text(encoding="utf-8"), PUBLISHED_TEXT)
+        self.assertEqual(self._interface.get_graph_snapshots(), [])
+
     async def test_delete_graph_with_linked_queue_directory_rejects_link_and_preserves_target(self):
         """A real queue link must not redirect artifact deletion to its target."""
         # Prepare a queued graph and an external folder whose contents must survive deletion.

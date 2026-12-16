@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.7.1]
+### Fixed
+- Held Apply and Revert during undo-history edits, and kept pipeline material commands out of the undo history.
+
 ## [1.7.0]
 ### Added
 - Added `get_usage_snapshot` for Job Queue cleanup, and Replace Revert now restores the source reference on its owner prim at its original position.

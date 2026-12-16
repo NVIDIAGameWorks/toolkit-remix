@@ -16,6 +16,7 @@
 """
 
 import asyncio
+from functools import partial
 
 import carb.tokens
 import omni.flux.feature_flags.window
@@ -33,6 +34,8 @@ from omni.kit.actions.core import get_action_registry
 from omni.kit.menu import utils as _menu_utils
 from omni.kit.menu.utils import build_submenu_dict as _build_submenu_dict
 from omni.kit.widget.prompt import PromptButtonInfo, PromptManager
+
+from .addons_window import ADD_ONS, AddOn, AddOnsWindow
 
 _EXTENSION_ID = "lightspeed.trex.menu.workfile"
 _SAVE_ACTION_ID = "save"
@@ -83,6 +86,7 @@ class SetupUI:
         self.__undo = _Event()
         self.__redo = _Event()
         self._registered_actions = []
+        self._addons_window = None
 
         self._sub_app_ready = get_eventdispatcher().observe_event(
             event_name=omni.kit.app.GLOBAL_EVENT_APP_READY,
@@ -169,6 +173,11 @@ class SetupUI:
         # Force the tab to be the active/focused tab (this currently needs to be done in async)
         asyncio.ensure_future(async_focus_window("About"))
 
+    def _show_add_on(self, add_on: AddOn) -> None:
+        if not self._addons_window:
+            self._addons_window = AddOnsWindow()
+        self._addons_window.show(add_on)
+
     @staticmethod
     def _open_logs_dir() -> None:
         log_folder = carb.tokens.get_tokens_interface().resolve("${logs}")
@@ -199,6 +208,10 @@ class SetupUI:
         self._registered_actions.append(
             action_registry.register_action(_EXTENSION_ID, _SHOW_ABOUT_ACTION_ID, self._show_about_window)
         )
+        self._registered_actions.extend(
+            action_registry.register_action(_EXTENSION_ID, add_on.action_id, partial(self._show_add_on, add_on))
+            for add_on in ADD_ONS
+        )
 
         menu_items = [
             _menu_utils.MenuItemDescription(
@@ -225,6 +238,13 @@ class SetupUI:
                 onclick_action=(_EXTENSION_ID, _SHOW_PREFERENCES_ACTION_ID, _menu_utils.MenuActionControl.NODELAY),
                 appear_after="Edit/Redo",
             ),
+            *(
+                _menu_utils.MenuItemDescription(
+                    name=f"Add-Ons/{add_on.title}",
+                    onclick_action=(_EXTENSION_ID, add_on.action_id, _menu_utils.MenuActionControl.NODELAY),
+                )
+                for add_on in ADD_ONS
+            ),
             _menu_utils.MenuItemDescription(
                 name="Help/Optional Features",
                 onclick_action=(
@@ -250,7 +270,8 @@ class SetupUI:
         _menu_utils.set_default_menu_priority("File", -2)
         _menu_utils.set_default_menu_priority("Edit", -1)
         _menu_utils.set_default_menu_priority("Window", 0)
-        _menu_utils.set_default_menu_priority("Help", 1)
+        _menu_utils.set_default_menu_priority("Add-Ons", 1)
+        _menu_utils.set_default_menu_priority("Help", 2)
 
     def destroy(self):
         """Remove menu items and deregister their actions."""
@@ -261,4 +282,7 @@ class SetupUI:
         for action in self._registered_actions:
             action_registry.deregister_action(action)
         self._registered_actions.clear()
+        if self._addons_window:
+            self._addons_window.destroy()
+            self._addons_window = None
         _reset_default_attrs(self)

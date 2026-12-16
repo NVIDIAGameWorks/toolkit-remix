@@ -274,13 +274,19 @@ class TestLayerManagerValidators(AsyncTestCase):
             def get_temp_layer(layer_name: str) -> str:
                 return (OmniUrl(OmniUrl(project_url).parent_url) / layer_name).path
 
+            # A project layer outside the mod, which the game does not read
+            outside = Sdf.Layer.CreateAnonymous("outside-mod.usda")
+            self.context.get_stage().GetRootLayer().subLayerPaths.insert(0, outside.identifier)
+
             test_cases = {
                 get_temp_layer("full_project.usda"): (False, "Setting the sublayer as edit target is not allowed"),
                 get_temp_layer("capture.usda"): (False, "Setting the sublayer as edit target is not allowed"),
                 get_temp_layer("mod_capture_baker.usda"): (False, "Setting the sublayer as edit target is not allowed"),
+                outside.identifier: (False, "Setting the sublayer as edit target is not allowed"),
                 get_temp_layer("mod.usda"): (True, None),
                 get_temp_layer("sublayer.usda"): (True, None),
                 get_temp_layer("sublayer_child_01.usda"): (True, None),
+                get_temp_layer("sublayer_child_02.usda"): (False, "Setting a sub-mod as edit target is not allowed"),
             }
 
             for layer_identifier, expected_results in test_cases.items():

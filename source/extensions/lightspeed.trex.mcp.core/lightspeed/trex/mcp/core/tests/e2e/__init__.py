@@ -15,6 +15,8 @@
 * limitations under the License.
 """
 
+from .test_code_mode import TestCodeModeOnRemixTools
 from .test_manifest import TestMCPManifest
+from .test_visible_set import TestGetMeshesInView
 
-__all__ = ["TestMCPManifest"]
+__all__ = ["TestCodeModeOnRemixTools", "TestGetMeshesInView", "TestMCPManifest"]

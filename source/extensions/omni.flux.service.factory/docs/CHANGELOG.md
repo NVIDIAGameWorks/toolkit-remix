@@ -1,6 +1,13 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.1.0]
+### Added
+- A new endpoint version can replace endpoints with different operation IDs across router prefixes. HTTP 406 lists the paths that serve the requested version.
+
+### Fixed
+- `set_api_version` raises `ValueError` when `replaces` is not iterable.
+
 ## [3.0.0]
 ### Changed
 - Replaced `fast-version` with the `versioning` module: requests default to the latest endpoint version, and older versions are deprecated.

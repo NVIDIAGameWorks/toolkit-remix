@@ -44,6 +44,7 @@ class AssetPipelineCoreExtension(omni.ext.IExt):
         get_registry().register_codecs(TEXTURE_PROCESSING_CODECS + MESH_OPTIMIZATION_CODECS + REFERENCE_APPLY_CODECS)
         handlers.register_plugins(_APPLY_HANDLERS)
         omni.kit.commands.register_all_commands_in_module(commands)
+        get_apply_stage_watcher().enable()
 
     def on_shutdown(self) -> None:
         """Stop watching project stages. Keep codecs, handlers, and commands until the queue core drains active jobs."""

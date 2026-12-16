@@ -1,6 +1,18 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [6.1.0]
+### Added
+- Added fresh workflow discovery and queue submission with input validation and per-prim exclusion reasons, without changes to the panel workflow.
+- An accepted queue request lets waiting jobs of its context start on its verified server until a disconnect.
+
+### Changed
+- Added resolver descriptions and input requirements to workflow discovery. Queue requests set named parameters. For the same resolver, the request keeps preset values for parameters it does not set.
+
+## [6.0.2]
+### Changed
+- Replace textures through `MaterialReplacementsCore` of `lightspeed.trex.material_replacements.core.shared`, the renamed texture replacements core.
+
 ## [6.0.1]
 ### Changed
 - Changed Revert of a Replace to put the source model back on its owner prim at its original position, so the owner and its instances keep their prim paths and material bindings from before Apply.

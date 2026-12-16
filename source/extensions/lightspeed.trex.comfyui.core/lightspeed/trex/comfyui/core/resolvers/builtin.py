@@ -42,6 +42,7 @@ class ConstantResolver(ValueResolver[object]):
     """Resolves every selected prim to one configured static value."""
 
     label: ClassVar[str] = "Constant"
+    description: ClassVar[str] = "Use the configured value for every job."
     is_fallback: ClassVar[bool] = True
     value: object = None
     value_type: type = object
@@ -114,6 +115,7 @@ class SelectedPrimPathResolver(ValueResolver[str]):
     """Resolve the actual material prim path supplied by the generation flow."""
 
     label: ClassVar[str] = "Selected Prim"
+    description: ClassVar[str] = "Use the path of the prim that supplies the job inputs."
     native_types: ClassVar[tuple[type, ...]] = (str,)
 
     def __call__(self, prim: Usd.Prim) -> str:
@@ -133,6 +135,7 @@ class LayerIdentifierResolver(ValueResolver[str]):
     """Resolve the root layer identifier for the material prim's stage."""
 
     label: ClassVar[str] = "Current Layer"
+    description: ClassVar[str] = "Read the identifier of the root layer in the current stage."
     native_types: ClassVar[tuple[type, ...]] = (str,)
 
     def __call__(self, prim: Usd.Prim) -> str:

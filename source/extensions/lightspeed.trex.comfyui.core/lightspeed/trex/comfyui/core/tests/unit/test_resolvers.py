@@ -18,9 +18,9 @@
 import pathlib
 from unittest.mock import MagicMock, patch
 
-from ...enums import IntroducingLayer, RemixType
-from ...keys import type_key
-from ...resolvers import (
+from lightspeed.trex.comfyui.core.enums import IntroducingLayer, RemixType
+from lightspeed.trex.comfyui.core.keys import type_key
+from lightspeed.trex.comfyui.core.resolvers import (
     RESOLVER_PLUGINS,
     AllStageTexturesResolver,
     ConstantResolver,
@@ -212,10 +212,10 @@ class TestValueResolver(AsyncTestCase):
                 self.assertIs(resolver.value_type, native_type)
                 self.assertEqual(resolver.value, expected_value)
 
-    async def test_create_constant_resolver_without_default_uses_empty_native_value(self):
-        """A missing semantic path default becomes an empty typed file-path Constant."""
+    async def test_create_constant_resolver_for_linked_file_uses_empty_native_value(self):
+        """The Constant alternative uses the file type rather than the authored link."""
         # Arrange
-        default_value = pathlib.Path("workflow-example.png")
+        default_value = ["177", 0]
 
         # Act
         resolver = create_resolver(ConstantResolver, pathlib.Path, default_value)
@@ -250,6 +250,16 @@ class TestValueResolver(AsyncTestCase):
         self.assertEqual(rule.options, (SelectedTextureResolver, AllStageTexturesResolver, ConstantResolver))
         self.assertIs(rule.default, SelectedTextureResolver)
         self.assertEqual(tuple(factory.get_all_plugins().values()), tuple(RESOLVER_PLUGINS))
+
+    async def test_registered_resolvers_expose_description(self) -> None:
+        """The resolver catalog can describe each resolver to API clients."""
+        for resolver_type in RESOLVER_PLUGINS:
+            with self.subTest(resolver=resolver_type.label):
+                # Act
+                description = resolver_type.description
+
+                # Assert
+                self.assertTrue(description.strip())
 
     async def test_constant_resolver_returns_fixed_value(self):
         """ConstantResolver returns the same value regardless of the prim argument."""

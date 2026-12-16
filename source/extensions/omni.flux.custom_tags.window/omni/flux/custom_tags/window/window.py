@@ -235,8 +235,7 @@ class EditCustomTagsWindow:
         """
         for tag_path in tag_paths:
             self._available_tags_model.remove_item(tag_path)
-            for path in self._selected_paths:
-                self._action_queue.append((ActionType.ADD, (path, tag_path)))
+            self._action_queue.append((ActionType.ADD, (self._selected_paths, tag_path)))
 
         # Update the Edit & Delete buttons when removing the item
         if not {i.path for i in self._available_tree.selection}.difference(tag_paths):
@@ -250,8 +249,7 @@ class EditCustomTagsWindow:
         """
         for tag_path in tag_paths:
             self._assigned_tags_model.remove_item(tag_path)
-            for path in self._selected_paths:
-                self._action_queue.append((ActionType.REMOVE, (path, tag_path)))
+            self._action_queue.append((ActionType.REMOVE, (self._selected_paths, tag_path)))
 
         # Update the Edit & Delete buttons when removing the item
         if not {i.path for i in self._assigned_tree.selection}.difference(tag_paths):
@@ -371,9 +369,9 @@ class EditCustomTagsWindow:
                     action, data = action_data
                     match action:
                         case ActionType.ADD:
-                            self._core.add_tag_to_prim(*data)
+                            self._core.add_prims_to_tag(*data)
                         case ActionType.REMOVE:
-                            self._core.remove_tag_from_prim(*data)
+                            self._core.remove_prims_from_tag(*data)
                         case ActionType.EDIT:
                             self._core.rename_tag(*data)
                         case ActionType.DELETE:

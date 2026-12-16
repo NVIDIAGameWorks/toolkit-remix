@@ -6,9 +6,17 @@ Controls the StageCraft USD context, workspace lifecycle, and StageCraft-owned n
 
 - Create and manage the StageCraft USD stage and its application event subscriptions.
 - Validate project-open requests, present repair guidance, and transition valid or repaired projects to the workspace.
+- Show the open project's viewport when asked (`GlobalEventNames.OPEN_WORKSPACE` with `LayoutFiles.WORKSPACE_PAGE` and
+  the StageCraft context, sent by the `open_project` and `focus_in_viewport` routes): load the Modding tab, as the
+  Modding button does, when the Viewport window is not open, and answer with the layout load, or with one the Modding
+  button or a project open started and that still runs, so that the caller can wait for the viewport. A load closes
+  the windows the layout does not show, so an open Viewport window, even behind another tab of its dock, is left as it
+  is.
 - Prefill the existing Project Wizard capture picker for project-open requests that require capture selection.
 - Register the always-enabled Ingestion sidebar action separately from project-dependent StageCraft navigation.
 - Open IngestCraft after on-demand activation completes, coalescing repeated requests and reporting activation timeouts.
+- Run the window's Undo and Redo, and post a warning instead while an edit of several steps holds the undo history
+  (the shared stage core refuses them then).
 
 ## Non-Responsibilities
 

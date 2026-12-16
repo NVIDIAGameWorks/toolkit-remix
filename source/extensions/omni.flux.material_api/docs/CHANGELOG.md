@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.3.2]
+### Fixed
+- Create the USD resolver at startup before the MDL backend, so the material library's background preload cannot deadlock the app by creating it while a Python call waits for it.
+
 ## [0.3.1]
 ### Fixed
 - Initialize the MDL backend during extension startup before dependent material consumers run.

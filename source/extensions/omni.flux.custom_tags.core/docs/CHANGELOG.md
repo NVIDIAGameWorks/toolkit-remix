@@ -1,6 +1,19 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.0]
+### Added
+- `get_tag_path`, `validate_tag_name`, and the batch methods `add_prims_to_tag` and `remove_prims_from_tag`
+
+### Changed
+- Every tag write is one undo step in the root layer; a failed one is undone in full
+- `create_tag` and `rename_tag` refuse empty, non-identifier and reserved names and return the name made; `delete_tags` and the batch methods return whether the edit was made
+- `get_prim_tags` also takes a prim path
+- Adding or removing several prims at once writes the tag once instead of once per prim, so big batches no longer take minutes
+
+### Fixed
+- Redo writes tag edits to the root layer, and undoing the tag window's Apply keeps the tags prims already had
+
 ## [1.2.6]
 ### Changed
 - Updated extension metadata for Kit SDK 110 compatibility.

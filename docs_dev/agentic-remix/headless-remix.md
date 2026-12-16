@@ -12,9 +12,10 @@ The headless app provides:
 - a process that stays alive until you Ctrl-C the console
 
 > **What is exposed.** This app serves the Toolkit's tools — project open/close, layer
-> management, asset-reference replacement, texture overrides, and asset ingestion via
-> `/ingestcraft/*`. The available operations are the routes `lightspeed.trex.service.core` serves;
-> inspect their request and response schemas at `/openapi.json`.
+> management, asset import (`remix_import_assets`), asset-reference
+> replacement, texture overrides, tags, lights, prim transforms, stage units, materials, viewport focus (which
+> returns 422 because this app has no viewport), the shared job queue and ComfyUI workflows.
+> The `lightspeed.trex.service.core` routes define the available operations. Read `/openapi.json` for the schemas.
 
 ## Launching
 
@@ -44,7 +45,7 @@ The build copies the launcher for its platform into the release directory.
 | `--/app/extensions/excluded/1='omni.kit.splash'`<br>`--/app/extensions/excluded/2='omni.kit.window.splash'` | Exclude the splash extensions. The app also clears the deferred dependency list described below. |
 | `--/renderer/multiGpu/enabled=0` | Disable multi-GPU rendering. |
 | `--/app/asyncRendering=0` | Disable asynchronous rendering. |
-| `--/app/file/ignoreUnsavedOnExit=1` | Disable Kit's unsaved-file exit prompt. Save modified layers before exiting. |
+| `--/app/file/ignoreUnsavedOnExit=1` | Disable Kit's unsaved-file exit prompt, so unsaved changes are lost on exit. Changes made through the REST routes and MCP tools are saved as they succeed (see [Saving](#saving)). |
 
 The launcher does not set `--exec` or `--/app/quitAfter`. Kit continues running while its
 MCP and REST servers accept requests.
@@ -56,10 +57,9 @@ MCP and REST servers accept requests.
 | 18014 (preferred) | **MCP over Streamable HTTP** | Agent tool calls. Connect with an MCP client or the MCP Python SDK. |
 | 8011 (requested) | **REST** (uvicorn / FastAPI) | Direct HTTP calls and the OpenAPI schema. |
 
-The MCP server builds its tool list from the REST app's OpenAPI schema at startup. The
-`/stagecraft/*` and `/ingestcraft/*` operations become `remix_<operation_id>` tools.
-The MCP route filter excludes named infrastructure, API-documentation, and UI-automation
-endpoints. The tool list is read once at startup: restart the Toolkit after changing which routes it
+The MCP server builds its tool list from the REST app's OpenAPI schema at startup. It exposes selected REST
+operations as `remix_<operation_id>` tools. Infrastructure, API-documentation, and UI-automation endpoints are not
+tools. The tool list is read once at startup: restart the Toolkit after changing which routes it
 serves.
 
 The headless app configures both servers to bind loopback and does not configure authentication.
@@ -96,21 +96,33 @@ client configurations.
 
 ## Saving
 
-Save each modified layer explicitly with `remix_save_layer`, passing its `layer_id`, before
-closing the project or stopping the process. The REST equivalent is
-`POST /stagecraft/layers/{layer_id}/save`.
+The headless app turns on `service.core`'s `service_auto_save` setting: every route that changes the stage saves the
+project's changed layers once it succeeds, the calls of a code-mode block included. A failed block is undone, and the
+project is saved again. A route whose save fails answers 500, saying the change is in the project but not saved;
+`remix_save_layer` (`POST /stagecraft/layers/{layer_id}/save`) saves a layer once the cause is fixed. Inside a block,
+that call raises like any other, so the block is undone unless it catches the error.
 
-The headless app does not include the prompt-based `lightspeed.event.autosave` extension.
-It does include save-related event handlers such as `lightspeed.event.save_root_mod`, which
-can save the root replacement layer when another layer is saved. These handlers do not
-replace an explicit save of each layer the client edits.
+In headless mode, Apply and Revert for jobs with a stage target also save the project. Import only publishes files
+and sidecars. Workflow submission only adds jobs to the queue.
+If automatic Apply edits the stage while a block is open, the edit joins that block's Undo step.
+End the submit block. Call `remix_get_job` directly, not inside `execute`. Read each job first without a wait.
+Call `remix_apply_job` beside `execute`, not inside it, to apply pending output or revert applied output.
+See [Job queue](overview.md#job-queue) for progress waits, queue actions and errors.
+
+A save writes whole layers, so it overwrites what another program wrote to the same files since the project was
+opened. The headless app does not include the prompt-based `lightspeed.event.autosave` extension. It does include
+save-related event handlers such as `lightspeed.event.save_root_mod`, which save the root replacement layer when
+another layer is saved.
 
 ## What is loaded, and what is not
 
 The app inherits `lightspeed.app.trex.base`, including its renderer and UI dependencies.
 The launcher excludes `lightspeed.trex.app.setup` and the splash extensions. The app also
-clears `lightspeed.dependencies.deferred_dependencies` and lists four event exclusions:
-`generate_thumbnail`, `layers_cleanup`, `switch_to_replacement`, and `validate_project`.
+clears `lightspeed.dependencies.deferred_dependencies` and lists three event exclusions:
+`generate_thumbnail`, `layers_cleanup`, and `validate_project`. It loads `switch_to_replacement`, as the window does,
+so the mod layer becomes the edit target when a project opens. The switch cannot help when no mod layer is usable, for
+example after the mod layer is muted. For that case, the routes that write mod content refuse an edit target outside
+the mod layer: references, textures, lights and prim transforms.
 
 Its explicit stage-manager dependencies are the core, factory, context, filter, listener,
 tree, and interaction extensions. The full dependency and settings lists are in

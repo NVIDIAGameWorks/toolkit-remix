@@ -2,6 +2,16 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.1.1]
+### Fixed
+- An `ApplyConflictError` raised after the claim puts an idle job back as it was, so a later reconcile can apply it.
+
+## [5.1.0]
+### Added
+- Added the `actions` module with Stop and Retry rules and a duplicate graph ID check for queue clients, and an awaited Apply completion event.
+- Added `ApplyConflictError`, `GraphOrderConflictError` and `JobNotFoundError`, so clients can tell a refused request from a handler failure.
+- Added `QueueInterface.detach_graphs` and `remove_detached_directories`, so a client can remove deleted graph folders on a worker thread.
+
 ## [5.0.1]
 ### Changed
 - Removed agent-plugin tags from code comments.

@@ -15,11 +15,11 @@
 * limitations under the License.
 """
 
-__all__ = ["LightTypes", "get_light_type", "get_light_type_from_type_name"]
+__all__ = ["LightTypes", "default_light_attributes", "get_light_type", "get_light_type_from_type_name"]
 
 from enum import Enum
 
-from pxr import Usd
+from pxr import Usd, UsdLux
 
 
 class LightTypes(Enum):
@@ -72,3 +72,32 @@ def get_light_type_from_type_name(class_name: str) -> LightTypes | None:
         "SphereLight": LightTypes.SphereLight,
     }
     return light_type_map.get(class_name)
+
+
+def default_light_attributes(class_name: str, meters_per_unit: float) -> dict[str, float]:
+    """
+    Get the light creator's attributes for a new light: an intensity per type and sizes from a 5 m base.
+
+    Args:
+        class_name: The light's USD type name, one the light creator offers.
+        meters_per_unit: The stage's meters per unit.
+
+    Raises:
+        KeyError: For a type the light creator does not offer.
+    """
+    size = 5.0 / meters_per_unit
+    return {
+        "CylinderLight": {
+            UsdLux.Tokens.inputsLength: size * 2,
+            UsdLux.Tokens.inputsRadius: size,
+            UsdLux.Tokens.inputsIntensity: 140,
+        },
+        "DiskLight": {UsdLux.Tokens.inputsRadius: size, UsdLux.Tokens.inputsIntensity: 500},
+        "DistantLight": {UsdLux.Tokens.inputsAngle: 1.0, UsdLux.Tokens.inputsIntensity: 25},
+        "RectLight": {
+            UsdLux.Tokens.inputsWidth: size * 2,
+            UsdLux.Tokens.inputsHeight: size * 2,
+            UsdLux.Tokens.inputsIntensity: 400,
+        },
+        "SphereLight": {UsdLux.Tokens.inputsRadius: size, UsdLux.Tokens.inputsIntensity: 100},
+    }[class_name]

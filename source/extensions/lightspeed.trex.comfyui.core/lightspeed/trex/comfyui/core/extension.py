@@ -28,7 +28,7 @@ from omni.flux.job_queue.core.persistence import get_registry
 
 from . import commands
 from .apply_handler import ComfyUIAssetApplyHandler, ComfyUIJobApplyHandler, ComfyUITextureApplyHandler
-from .core import ComfyUICore
+from .core import ComfyUICore, ComfyUICoreDestroyedError
 from .events import COMFYUI_EVENT_NAME
 from .persistence_codecs import COMFYUI_CODECS
 from .resolvers import RESOLVER_PLUGINS, get_resolver_factory
@@ -62,7 +62,7 @@ def get_comfyui_core_instance(context_name: str) -> ComfyUICore:
         RuntimeError: If extension shutdown is in progress.
     """
     if _shutting_down:
-        raise RuntimeError("ComfyUI core extension is shutting down")
+        raise ComfyUICoreDestroyedError("The ComfyUI core shut down. Restart the Toolkit service and try again.")
     if context_name not in _instances:
         _instances[context_name] = ComfyUICore(
             context_name=context_name,

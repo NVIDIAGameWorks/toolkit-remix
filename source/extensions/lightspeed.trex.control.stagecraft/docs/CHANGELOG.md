@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.2.0]
+### Added
+- Showed the project's viewport on the Modding tab when the `open_project` and `focus_in_viewport` routes open a project or focus prims and the Viewport window is not open
+
+## [2.1.0]
+### Added
+- Added a warning when the window's Undo or Redo is refused because a multi-step edit is running.
+- Added an E2E test that presses Ctrl+Z and Ctrl+Y in the window while a multi-step edit is running.
+
 ## [2.0.0]
 ### Changed
 - Require a valid capture after project loading, reuse the Project Wizard for repair, and return Home when repair is cancelled.

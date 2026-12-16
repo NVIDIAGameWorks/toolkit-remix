@@ -43,8 +43,9 @@ class IngestCraftService(ServiceBase):
 
         mass_queue = factory.get_plugin_from_name("MassValidatorService")(INGESTION_SCHEMAS)
 
-        # Include the desired services in the app-level service
-        self.router.include_router(mass_queue.router, prefix=mass_queue.prefix)
+        # Include the desired services in the app-level service. Every route is deprecated, so MCP does not list it:
+        # import_assets replaces the queue routes. The IngestCraft window still needs the schema route.
+        self.router.include_router(mass_queue.router, prefix=mass_queue.prefix, deprecated=True)
 
     @classmethod
     @property

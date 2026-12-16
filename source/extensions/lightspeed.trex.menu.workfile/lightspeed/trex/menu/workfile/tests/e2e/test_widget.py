@@ -18,12 +18,22 @@
 from typing import TypeVar
 from unittest.mock import Mock, patch
 
+import carb.settings
+import omni.kit.clipboard
 import omni.kit.test
 import omni.kit.ui_test
+import omni.ui
 import omni.kit.window.about
 import omni.kit.window.preferences
+from lightspeed.common.constants import GlobalEventNames
+from lightspeed.events_manager import get_instance as get_event_manager_instance
+from lightspeed.layer_manager.core import LSS_LAYER_GAME_NAME, LayerManagerCore, LayerType
+from lightspeed.trex.contexts.setup import Contexts
 from lightspeed.trex.menu.workfile.extension import get_instance
 from lightspeed.trex.menu.workfile.setup_ui import SetupUI
+from omni.flux.utils.tests.context_managers import open_test_project
+
+_MCP_ENDPOINT_SETTING = "/exts/lightspeed.trex.mcp.core/endpoint"
 
 # NOTE: This can be swapped out with typing.Self once we update our version of typing.
 AsyncTestMenuT = TypeVar("AsyncTestMenuT", bound="AsyncTestMenu")
@@ -44,6 +54,8 @@ class AsyncTestMenu:
         "about": "Help/About",
         "logs": "Help/Show Logs",
         "empty_stage": "File/Close Project",
+        "agentic_remix": "Add-Ons/Agentic Remix",
+        "ace_mod_kit": "Add-Ons/ACE Mod Kit Beta",
     }
 
     def __init__(self):
@@ -127,3 +139,75 @@ class TestWorkFileBurgerMenu(omni.kit.test.AsyncTestCase):
 
             self.assertEqual(1, on_new_workfile.call_count)
             del subscription
+
+    async def test_add_ons_copy_the_prompt_of_the_open_project(self):
+        # Arrange
+        settings = carb.settings.get_settings()
+        original_endpoint = settings.get(_MCP_ENDPOINT_SETTING)
+        if original_endpoint is None:
+            self.addCleanup(settings.destroy_item, _MCP_ENDPOINT_SETTING)
+        else:
+            self.addCleanup(settings.set, _MCP_ENDPOINT_SETTING, original_endpoint)
+        settings.set(_MCP_ENDPOINT_SETTING, "http://127.0.0.1:18019/mcp/")
+        self.addCleanup(omni.kit.clipboard.copy, omni.kit.clipboard.paste() or "")
+        self.addCleanup(self._hide_window, "Add-Ons")
+        copy_button = "Add-Ons//Frame/**/Button[*].text=='Copy Prompt'"
+        agentic_remix_row = "Add-Ons//Frame/**/Label[*].text=='Agentic Remix'"
+        ace_mod_kit_row = "Add-Ons//Frame/**/Label[*].text=='ACE Mod Kit Beta'"
+
+        async with AsyncTestMenu() as menu:
+            async with open_test_project("usd/project_example/combined.usda", "lightspeed.trex.app.resources"):
+                # Act
+                await menu.click("agentic_remix")
+                await omni.kit.ui_test.find(copy_button).click()
+                agentic_remix_prompt = omni.kit.clipboard.paste()
+
+                await omni.kit.ui_test.find(ace_mod_kit_row).click()
+                await omni.kit.ui_test.find(copy_button).click()
+                ace_mod_kit_prompt = omni.kit.clipboard.paste()
+
+            settings.set(_MCP_ENDPOINT_SETTING, "")
+            await omni.kit.ui_test.find(agentic_remix_row).click()
+            await omni.kit.ui_test.find(copy_button).click()
+            closed_agentic_remix_prompt = omni.kit.clipboard.paste()
+
+            await menu.click("ace_mod_kit")
+            await omni.kit.ui_test.find(copy_button).click()
+            closed_ace_mod_kit_prompt = omni.kit.clipboard.paste()
+
+        # Assert
+        self.assertIn("I want to mod testGame - Direct3D 9 with RTX Remix.", agentic_remix_prompt)
+        self.assertIn("Add its MCP server to your settings: http://127.0.0.1:18019/mcp/", agentic_remix_prompt)
+        self.assertIn("I want to mod testGame - Direct3D 9.", ace_mod_kit_prompt)
+        self.assertIn("The game files are located here: <game path>", ace_mod_kit_prompt)
+        self.assertIn("I want to mod <game name>.", closed_ace_mod_kit_prompt)
+        self.assertIn("I want to mod <game name> with RTX Remix.", closed_agentic_remix_prompt)
+        self.assertIn("Add its MCP server to your settings: <MCP server URL>", closed_agentic_remix_prompt)
+
+    async def test_add_ons_refresh_the_visible_prompt_when_a_capture_is_imported(self):
+        # Arrange
+        self.addCleanup(self._hide_window, "Add-Ons")
+        prompt_label = "Add-Ons//Frame/**/Label[*].name=='Monospace'"
+
+        async with AsyncTestMenu() as menu:
+            async with open_test_project("usd/project_example/combined.usda", "lightspeed.trex.app.resources"):
+                await menu.click("agentic_remix")
+                capture = LayerManagerCore(context_name=Contexts.STAGE_CRAFT.value).get_layer_of_type(LayerType.capture)
+                game_name = capture.customLayerData[LSS_LAYER_GAME_NAME]
+                capture.customLayerData = {**capture.customLayerData, LSS_LAYER_GAME_NAME: "Portal"}
+                try:
+                    # Act: SwitchCaptureCommand and the capture import send this event at the end.
+                    get_event_manager_instance().call_global_custom_event(GlobalEventNames.CAPTURE_LAYER_IMPORTED.value)
+                    await omni.kit.ui_test.human_delay()
+                    prompt = omni.kit.ui_test.find(prompt_label).widget.text
+                finally:
+                    capture.customLayerData = {**capture.customLayerData, LSS_LAYER_GAME_NAME: game_name}
+
+        # Assert: no click happened, so only the capture subscription can show the new name.
+        self.assertIn("I want to mod Portal with RTX Remix.", prompt)
+
+    @staticmethod
+    def _hide_window(title: str) -> None:
+        window = omni.ui.Workspace.get_window(title)
+        if window:
+            window.visible = False

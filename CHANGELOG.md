@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-4954: Added paste diagnostics and warnings for skipped, failed, or clamped values, Paste Selected between differently named attributes of the same USD type, and source-aware texture references across layers.
 - Added `omni.flux.database.core` for shared SQLite lifecycle, sessions, migrations, and change events.
 - REMIX-6203: Added bulk material and object property override transfers from section menus, and transfers of multiple selected property rows.
+- REMIX-5683: Added a sandboxed code mode to the MCP server, on by default, with `search`, `get_schema` and `execute` over the Remix tools
+- REMIX-6329: Added undo, redo and recent-project tools to the MCP server; the window's Undo and Redo do nothing while an agent script runs, opening or closing a project over unsaved changes is refused until they are saved or discarded, the headless app saves each agent change and saves again when it undoes a failed agent script, and the unused `lightspeed.event.copy_ref_to_override` extension is removed
+- REMIX-6343: Added tag tools to the MCP server and fixed undo and redo of tag edits
+- REMIX-6383: Added light tools to the MCP server to list, change, add and delete lights
+- REMIX-6282: Added MCP server instructions describing the Toolkit, projects, and tools to connected agents
+- REMIX-6485: Added prim tools to the MCP server to read, move, turn and resize objects, and to read the stage units
+- REMIX-6515: Added an MCP tool and agent skill to find the meshes a running RTX Remix game has in view
+- REMIX-6568: Added a viewport focus tool to the MCP server to frame prims in the Remix window
+- REMIX-6486: Added material tools to the MCP server and fixed texture reads of unset inputs
+- REMIX-5682: Added MCP tools for shared jobs, ComfyUI workflows and model and texture import, with progress waits and output apply or revert. The import tool replaces the ingestion tools.
+- Added an `Add-Ons` menu with Agentic Remix and the ACE Mod Kit. The Add-Ons window shows if each add-on is built-in, installed, or available, and copies a starter prompt filled from the open project
+- Added visible-mesh tags and material texture overrides to the MCP server; the modding skill now moves captured objects and offers recolored textures for tints
+- REMIX-5682: Added MCP tools to start and stop the shared job queue. Apply and Revert are refused while an agent script holds the undo history, and pending automatic Apply runs when the script ends. The asset pipeline's material commands no longer go into the user's undo history.
 
 ### Changed
 
@@ -40,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Split the lightspeed Windows E2E CI jobs `lss-e2e-tests-windows-a2s` and `t2z` into four alphabetical jobs, `1of4` through `4of4`, balanced by runtime, to reduce timeout risk on slower runners.
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-bc37ea2-main`
 - Changed Remix Review to record a result for each assigned rule, check imported cross-file links in J01 interaction units, warn when Kit SDK sources are missing, limit follow-up replies to the original thread request and list other new concerns in one summary comment, and exclude speculative, negligible, and out-of-scope findings.
+- REMIX-6583: Endpoint versions can replace endpoints with other operation IDs, also more than one. `PUT /stagecraft/assets/selection` and `PUT /stagecraft/materials/inputs` are now version 2.0 of the selection and texture writes that they replace, and these older versions are deprecated.
 
 ### Fixed
 
@@ -52,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed documentation publishing with Packman 8 by updating the documentation tool's package lookup API.
 - REMIX-6095: Fixed vector attributes in the Properties panels, including MDL `float2` parameters, raising `TypeError` and showing wrong defaults, and fixed resetting a vector to restore the wrong channel default. Updated HdRemix and material definitions to `ext-e62bf4b-main` for texture transforms.
 - Fixed a light manipulator leak: each manipulator rebuild kept its light models subscribed to all stage events, which made the Properties panel e2e tests 34% slower and close to the CI extension timeout. Fixed the flaky ComfyUI Timeout edit test, which used a double click that slow frames broke.
+- REMIX-6485: The headless app now loads `lightspeed.event.switch_to_replacement`, so the mod layer stays the edit target, as in the window. The reference and texture routes also refuse an edit target outside the mod layer, such as after the mod layer is muted. Before, these routes could write into a layer the game does not read and still answer 200. `PUT /stagecraft/layers/target` refuses a sub-mod, which the switch does not keep.
 - Fixed `github-mirror-sync` rejections when LFS files change by pushing the LFS objects of commits missing from the staging mirror, and checked that the runner has `git-lfs`
 - Fixed ComfyUI workflow inputs that the node pack tags as `prompt`, `auto`, a prim path, a layer identifier, or a type that the Toolkit does not know: they were missing from the AI Tools input list and now use the getters of their primitive type.
 - Fixed `publish-etm-list` using a duplicate rules block that overrode its intended `when: always` behavior for pushes to `main`.
@@ -72,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Revealed the working layer when returning to Editor by expanding its ancestors and scrolling it into view while preserving row selection and the Layers section state.
 - Kept the selected Layers row when the Layers section or Editor is reopened while a layer refresh is still in progress.
 - REMIX-4901: Require a valid capture after opening a project, offer repair through the Project Wizard, and unload to Home when repair is cancelled.
+- REMIX-6582: Fixed Remove Material Override in the material panel deleting the material the object renders with, such as a parent's override or a shared material, instead of the object's own override
 
 ### Removed
 

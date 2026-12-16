@@ -15,12 +15,13 @@
 * limitations under the License.
 """
 
-__all__ = ["ComfyUIAPI", "ComfyUIExecutionError"]
+__all__ = ["ComfyUIAPI", "ComfyUIConnectionError", "ComfyUIExecutionError", "ComfyUIResponseError"]
 
 import asyncio
 import mimetypes
 import pathlib
 import tempfile
+from http import HTTPStatus
 from math import inf
 from time import monotonic
 from typing import Any
@@ -31,7 +32,8 @@ from lightspeed.trex.asset_pipeline.core.worker import run_in_worker_thread
 from omni import client
 from omni.flux.utils.common.omni_url import OmniUrl
 from PIL import Image
-from requests import RequestException, Response, request
+from requests import HTTPError, RequestException, Response, Timeout, request
+from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from .constants import COMFYUI_WORKFLOWS_ROUTE
 from .enums import WorkflowCategory, WorkflowSourceType
@@ -39,6 +41,14 @@ from .models import ComfyUIFileResult, Workflow, WorkflowTypeCategory
 from .url import build_url, is_valid_local_leaf
 
 _INVALID_QUEUE_RESPONSE_MESSAGE = "Invalid ComfyUI queue response"
+
+
+class ComfyUIConnectionError(RuntimeError):
+    """Report an unavailable server or workflow service."""
+
+
+class ComfyUIResponseError(RuntimeError):
+    """Report a response that does not meet the ComfyUI API contract."""
 
 
 class ComfyUIExecutionError(RuntimeError):
@@ -153,8 +163,17 @@ class ComfyUIAPI:
             response = await run_in_worker_thread(request, method, f"{self._base_url}{endpoint}", **kwargs)
             response.raise_for_status()
             return response
+        except (RequestsConnectionError, Timeout) as exc:
+            raise ComfyUIConnectionError(f"ComfyUI server is unavailable: {exc}") from exc
+        except HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if status == HTTPStatus.SERVICE_UNAVAILABLE:
+                raise ComfyUIConnectionError(f"ComfyUI server is unavailable: {exc}") from exc
+            if status == HTTPStatus.NOT_FOUND and endpoint == COMFYUI_WORKFLOWS_ROUTE:
+                raise ComfyUIConnectionError("The ComfyUI workflow service is not installed") from exc
+            raise ComfyUIResponseError(f"ComfyUI request failed: {exc}") from exc
         except RequestException as exc:
-            raise RuntimeError(f"ComfyUI request failed: {exc}") from exc
+            raise ComfyUIResponseError(f"ComfyUI request failed: {exc}") from exc
 
     async def _send_request(self, method: str, endpoint: str, **kwargs) -> dict[str, Any] | list[Any]:
         """Send one JSON request and validate the top-level response type.
@@ -174,9 +193,9 @@ class ComfyUIAPI:
         try:
             result = response.json()
         except ValueError as exc:
-            raise RuntimeError("Invalid ComfyUI JSON response") from exc
+            raise ComfyUIResponseError("Invalid ComfyUI JSON response") from exc
         if not isinstance(result, (dict, list)):
-            raise RuntimeError("Invalid ComfyUI JSON response")
+            raise ComfyUIResponseError("Invalid ComfyUI JSON response")
         return result
 
     async def ping(self) -> dict[str, Any]:
@@ -193,35 +212,43 @@ class ComfyUIAPI:
             raise RuntimeError("Invalid ComfyUI system_stats response")
         return result
 
-    async def get_workflow_list(self) -> list[Workflow]:
+    async def get_workflow_list(self, *, require_catalog: bool = False) -> list[Workflow]:
         """Fetch available workflows from the rtx-remix endpoint.
+
+        Args:
+            require_catalog: Require the workflow catalog object. The panel also accepts an empty response object.
 
         Returns:
             Catalog workflows with resolved display metadata.
 
         Raises:
-            RuntimeError: If the request fails or the workflow catalog is malformed.
+            ComfyUIConnectionError: If the server or its catalog endpoint is unavailable.
+            ComfyUIResponseError: If the workflow catalog is malformed.
         """
         result = await self._send_request("GET", COMFYUI_WORKFLOWS_ROUTE)
         if not isinstance(result, dict):
-            raise RuntimeError("Invalid ComfyUI workflows response")
+            raise ComfyUIResponseError("Invalid ComfyUI workflows response")
         results: list[Workflow] = []
-        all_workflows = result.get("workflows", {})
+        all_workflows = result.get("workflows", None if require_catalog else {})
         if not isinstance(all_workflows, dict):
-            raise RuntimeError("Invalid ComfyUI workflows response")
+            raise ComfyUIResponseError("Invalid ComfyUI workflows response")
         for cat_str, sources in all_workflows.items():
-            if not isinstance(sources, dict):
-                continue
             try:
                 category = WorkflowCategory(cat_str)
             except ValueError:
                 continue
+            if not isinstance(sources, dict):
+                if require_catalog:
+                    raise ComfyUIResponseError("Invalid ComfyUI workflows response")
+                continue
             for src_str, workflow_infos in sources.items():
-                if not isinstance(workflow_infos, list):
-                    continue
                 try:
                     source_type = WorkflowSourceType(src_str)
                 except ValueError:
+                    continue
+                if not isinstance(workflow_infos, list):
+                    if require_catalog:
+                        raise ComfyUIResponseError("Invalid ComfyUI workflows response")
                     continue
                 for info in workflow_infos:
                     if isinstance(info, dict) and _is_valid_workflow_name(info.get("name")):
@@ -295,10 +322,10 @@ class ComfyUIAPI:
             f"{COMFYUI_WORKFLOWS_ROUTE}/{category.value}/{source_type.value}/{quote(name, safe='')}",
         )
         if not isinstance(result, dict):
-            raise RuntimeError("Invalid ComfyUI workflow data response")
+            raise ComfyUIResponseError("Invalid ComfyUI workflow data response")
         data = result.get("data")
         if not isinstance(data, dict):
-            raise RuntimeError("Invalid ComfyUI workflow data response")
+            raise ComfyUIResponseError("Invalid ComfyUI workflow data response")
         return data
 
     async def upload_file(

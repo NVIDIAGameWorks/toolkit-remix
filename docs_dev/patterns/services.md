@@ -40,7 +40,20 @@ before implementing a new service.
   async def set_item_v2(body: ItemModel) -> ItemModel: ...
   ```
 
-  With different operation IDs, the two paths are separate endpoints, and the old path is not deprecated.
+  With different operation IDs, the two paths are separate endpoints, and the old path is not deprecated. To change the
+  operation ID, or to replace more than one endpoint with one new version, name the old operation IDs in `replaces`.
+  Their routes with the same method become older versions of the new endpoint, under any router prefix:
+
+  ```python
+  @self.router.post("/import", operation_id="import_files")
+  @self.router.set_api_version((2, 0), replaces=("queue_model", "queue_texture"))
+  async def import_files(body: ImportRequestModel) -> list[JobModel]: ...
+  ```
+
+  OpenAPI renames an older version's operation ID with its version, for example `queue_model_v1_0`, and marks it
+  deprecated, so it is not an MCP tool.
+- A route that changes the stage carries `@auto_save_after(context_name)` (`saving.py`) under its router decorator:
+  with `service_auto_save` on, it saves the project after the route succeeds.
 
 ---
 
@@ -54,7 +67,7 @@ both in `lightspeed.trex.service.core`:
 - **Mount** an area from its top-level service. `StageCraftService` (`routes/stagecraft/stagecraft.py`) imports each
   stagecraft area's service and includes its router under `/stagecraft`. Areas are not registered with the factory.
 
-`StageCraftService` mounts a fixed list of four areas. A new area serves nothing under `/stagecraft` until it joins that
+`StageCraftService` mounts a fixed list of areas. A new area serves nothing under `/stagecraft` until it joins that
 list, even though its own e2e tests, which mount its router directly, still pass.
 
 A Flux `.service` extension registers and unregisters its class in its own lifecycle:

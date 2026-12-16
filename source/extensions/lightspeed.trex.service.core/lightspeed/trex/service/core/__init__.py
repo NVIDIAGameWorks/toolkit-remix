@@ -15,6 +15,12 @@
 * limitations under the License.
 """
 
-__all__ = ["TrexCoreServiceExtension"]
+__all__ = [
+    "AUTO_SAVE_SETTING",
+    "TrexCoreServiceExtension",
+    "auto_saves",
+    "save_stagecraft_project",
+]
 
 from .extension import TrexCoreServiceExtension
+from .saving import AUTO_SAVE_SETTING, auto_saves, save_stagecraft_project

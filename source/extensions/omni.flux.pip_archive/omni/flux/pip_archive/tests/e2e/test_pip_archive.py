@@ -15,11 +15,15 @@
 * limitations under the License.
 """
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 from subprocess import run
+from unittest.mock import patch
 
 import omni.kit.test
+import pydantic_monty
 from carb.tokens import get_tokens_interface
 
 
@@ -52,3 +56,21 @@ print(pathlib.Path(charset_normalizer.__file__).resolve())
         requests_path, charset_normalizer_path = (Path(path) for path in result.stdout.splitlines())
         self.assertTrue(requests_path.is_relative_to(prebundle_path), requests_path)
         self.assertTrue(charset_normalizer_path.is_relative_to(prebundle_path), charset_normalizer_path)
+
+    async def test_code_mode_sandbox_runs_the_prebundle_worker_before_another_on_path(self):
+        """A `monty` that another Monty install put earlier on PATH does not replace the prebundle's worker."""
+        with tempfile.TemporaryDirectory() as decoy_dir:
+            # Arrange
+            decoy = Path(decoy_dir) / ("monty.exe" if sys.platform == "win32" else "monty")
+            decoy.write_bytes(b"")  # Not a program: starting it fails.
+            decoy.chmod(0o755)
+            path = f"{decoy_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
+            # Act
+            with patch.dict(os.environ, {"PATH": path}):
+                async with pydantic_monty.AsyncMonty(max_processes=1) as pool:
+                    async with pool.checkout() as session:
+                        result = await session.feed_run("1 + 1")
+
+        # Assert
+        self.assertEqual(result, 2)

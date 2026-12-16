@@ -156,16 +156,27 @@ class ToolMaterialCore:
 
     @staticmethod
     def remove_material_override(context_name: str, prim: Usd.Prim) -> bool:
-        mat_prim = ToolMaterialCore.get_materials_from_prim_paths([prim.GetPath()], context_name=context_name)[0]
-        if mat_prim:
-            omni.kit.commands.execute(
-                "RemoveProperty",
-                prop_path=prim.GetRelationship(constants.MATERIAL_RELATIONSHIP).GetPath(),
-                usd_context_name=context_name,
-            )
-            omni.kit.commands.execute("DeletePrims", paths=[mat_prim.GetPath()], context_name=context_name)
-            return True
-        return False
+        relationship = prim.GetRelationship(constants.MATERIAL_RELATIONSHIP)
+        targets = relationship.GetForwardedTargets() if relationship else []
+        if not targets:
+            return False
+        omni.kit.commands.execute("RemoveProperty", prop_path=relationship.GetPath(), usd_context_name=context_name)
+        # The panel creates the override as a child material of the prim. Any other target, such as an ancestor's
+        # override, a shared material, a prim that is not a material or a missing prim, stays.
+        overrides = [
+            target
+            for target in targets
+            if target.GetParentPath() == prim.GetPath() and UsdShade.Material(prim.GetStage().GetPrimAtPath(target))
+        ]
+        if overrides:
+            # Keep an override another prim still targets, even one a stronger ancestor binding hides. The prim's own
+            # binding is already cleared, so it does not count.
+            predicate = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
+            targeted = prim.GetStage().GetPseudoRoot().FindAllRelationshipTargetPaths(traversalPredicate=predicate)
+            overrides = [target for target in overrides if target not in targeted]
+        if overrides:
+            omni.kit.commands.execute("DeletePrims", paths=overrides, context_name=context_name)
+        return True
 
     @staticmethod
     def create_new_material_override(

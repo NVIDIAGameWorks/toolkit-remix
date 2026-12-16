@@ -2,6 +2,14 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.1.9]
+### Changed
+- README: the request fields are described for REST clients
+
+## [2.1.8]
+### Fixed
+- Kept current-process ingests out of the undo history, where failing importer undos stalled later ingests. Undo recording pauses during such an ingest, and starting one clears redo
+
 ## [2.1.7]
 ### Changed
 - Send the schema update test's request through the running REST server instead of `httpx`, which the prebundle no longer ships

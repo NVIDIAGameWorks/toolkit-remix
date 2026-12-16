@@ -17,6 +17,7 @@
 
 from omni.ext import IExt
 from omni.mdl.neuraylib import ensure_running
+from pxr import Ar
 
 __all__ = ["MaterialApiExtension"]
 
@@ -27,7 +28,12 @@ class MaterialApiExtension(IExt):
     def on_startup(self, _ext_id: str) -> None:
         """Enable MDL asset resolution before dependent extensions start.
 
+        The USD resolver is created first, on this thread. MDL's background loads, such as the material library's
+        preload once the app is ready, create it too, and a worker creating it while a Python call waits for it
+        deadlocks the app: loading the resolver's plugins needs the Python lock that the waiting call holds.
+
         Args:
             _ext_id: Kit extension identifier.
         """
+        Ar.GetResolver()
         ensure_running()

@@ -32,7 +32,12 @@ ApplyReceiptT = TypeVar("ApplyReceiptT")
 
 
 class ApplyHandler(PluginBase, Generic[ApplyInputT, ApplyTargetT, ApplyReceiptT], abc.ABC):
-    """Apply and revert one exact typed job output against one exact target."""
+    """Apply and revert one exact typed job output against one exact target.
+
+    `capture_receipt`, `apply` and `revert` can raise `ApplyConflictError` when the target cannot accept the operation
+    yet. Raise it only before any change, and only while `get_apply_block_reason` also returns a reason: the executor
+    then puts an idle job back as it was instead of failing it, and a later reconcile tries again.
+    """
 
     name: ClassVar[str]
     input_type: ClassVar[type]

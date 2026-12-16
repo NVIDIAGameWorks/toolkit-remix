@@ -19,15 +19,22 @@ import asyncio
 import itertools
 import pathlib
 import threading
+from http import HTTPStatus
 from unittest.mock import AsyncMock, MagicMock, call, mock_open, patch
 
+from lightspeed.trex.comfyui.core import api as api_module
+from lightspeed.trex.comfyui.core.api import (
+    ComfyUIAPI,
+    ComfyUIConnectionError,
+    ComfyUIExecutionError,
+    ComfyUIResponseError,
+    _convert_dds_to_png,
+)
+from lightspeed.trex.comfyui.core.enums import RemixType, WorkflowCategory, WorkflowSourceType, WorkflowType
+from lightspeed.trex.comfyui.core.models import ComfyUIFileResult, Workflow, WorkflowTypeCategory, WorkflowTypeOption
 from omni import client
 from omni.kit.test import AsyncTestCase
-
-from ... import api as api_module
-from ...api import ComfyUIAPI, ComfyUIExecutionError, _convert_dds_to_png
-from ...enums import RemixType, WorkflowCategory, WorkflowSourceType, WorkflowType
-from ...models import ComfyUIFileResult, Workflow, WorkflowTypeCategory, WorkflowTypeOption
+from requests import Response
 
 
 class TestComfyUIExecutionError(AsyncTestCase):
@@ -299,18 +306,29 @@ class TestComfyUIAPI(AsyncTestCase):
         self.assertIn("conversion failed", str(error.exception))
         temporary_directory.__exit__.assert_called_once()
 
-    async def test_workflow_list_rejects_malformed_nested_payload(self):
-        """Malformed workflow containers fail with a normalized response error."""
+    async def test_workflow_list_refuses_malformed_catalog_on_request(self):
+        """A successful HTTP response must contain the expected catalog containers."""
+        for payload in ({}, {"workflows": []}, {"workflows": {"api": {"user": {}}}}):
+            with self.subTest(payload=payload):
+                # Arrange
+                api = ComfyUIAPI("http", "127.0.0.1", 8188)
+                api._send_request = AsyncMock(return_value=payload)
+
+                # Act / Assert
+                with self.assertRaisesRegex(ComfyUIResponseError, "Invalid ComfyUI workflows response"):
+                    await api.get_workflow_list(require_catalog=True)
+
+    async def test_get_workflow_data_http_503_reports_outage(self):
+        """A 503 from an export request reports server unavailability, not invalid input."""
         # Arrange
         api = ComfyUIAPI("http", "127.0.0.1", 8188)
-        api._send_request = AsyncMock(return_value={"workflows": []})
+        response = Response()
+        response.status_code = HTTPStatus.SERVICE_UNAVAILABLE
 
-        # Act
-        with self.assertRaises(RuntimeError) as error:
-            await api.get_workflow_list()
-
-        # Assert
-        self.assertIn("Invalid ComfyUI workflows response", str(error.exception))
+        with patch.object(api_module, "request", return_value=response):
+            # Act / Assert
+            with self.assertRaisesRegex(ComfyUIConnectionError, "unavailable"):
+                await api.get_workflow_data(WorkflowSourceType.USER, "workflow")
 
     async def test_workflow_names_reject_dot_path_segments(self):
         """Dot-segment workflow names cannot escape their category route."""

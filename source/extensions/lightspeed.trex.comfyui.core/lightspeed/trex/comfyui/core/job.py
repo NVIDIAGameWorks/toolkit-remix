@@ -52,7 +52,7 @@ from omni.flux.job_queue.core.job import (
 from pxr import Ar, Sdf, UsdUtils
 
 from .api import ComfyUIAPI, ComfyUIExecutionError
-from .connection import get_connected_endpoint
+from .connection import get_connected_endpoint, has_submission_connection
 from .constants import COMFYUI_ASSET_OUTPUT_FOLDER, COMFYUI_INPUTS_FOLDER, COMFYUI_OUTPUTS_FOLDER
 from .enums import RemixType
 from .maps import OUTPUT_TEXTURE_TYPE_MAP
@@ -215,6 +215,8 @@ class ComfyUIJob(Job):
                 "This job has an invalid ComfyUI server address. "
                 "Connect to a server, then change the server for this job."
             )
+        if has_submission_connection(self.context_name, target):
+            return None
         connected = get_connected_endpoint(self.context_name)
         target_url = build_url(*target)
         if connected is None:

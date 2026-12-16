@@ -38,6 +38,7 @@ from lightspeed.common.constants import GlobalEventNames
 from lightspeed.common.constants import LayoutFiles as _LayoutFiles
 from lightspeed.common.constants import REMIX_CAPTURE_FOLDER as _REMIX_CAPTURE_FOLDER
 from lightspeed.common.constants import REMIX_DEPENDENCIES_FOLDER as _REMIX_DEPENDENCIES_FOLDER
+from lightspeed.common.constants import WindowNames as _WindowNames
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core import LayerType as _LayerType
@@ -54,6 +55,7 @@ from lightspeed.trex.project_wizard.window import WizardTypes as _WizardTypes
 from lightspeed.trex.project_wizard.window import get_instance as _get_wizard_instance
 from lightspeed.trex.replacement.core.shared import Setup as _ReplacementCoreSetup
 from lightspeed.trex.stage.core.shared import Setup as _StageCoreSetup
+from lightspeed.trex.stage.core.shared import UndoHistoryHeldError as _UndoHistoryHeldError
 from lightspeed.trex.utils.widget import MessageDialogResult as _MessageDialogResult
 from lightspeed.trex.utils.widget import TrexMessageDialog as _TrexMessageDialog
 from lightspeed.trex.utils.widget import confirm_invalid_deps_rebuild as _confirm_invalid_deps_rebuild
@@ -62,6 +64,8 @@ from lightspeed.trex.utils.widget.ingestcraft_loader import ensure_ingestcraft_l
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from omni.flux.utils.common.symlink import should_confirm_link_path_replacement as _should_confirm_link_path_replacement
 from omni.flux.utils.widget.resources import get_quicklayout_config as _get_quicklayout_config
+from omni.kit.notification_manager import NotificationStatus as _NotificationStatus
+from omni.kit.notification_manager import post_notification as _post_notification
 
 _TREX_IGNORE_UNSAVED_STAGE_ON_EXIT = "/app/file/trexIgnoreUnsavedOnExit"
 _DEFAULT_LAYOUT = "/app/trex/default_layout"
@@ -105,6 +109,7 @@ class Setup:
         self._ingest_activation_task = None
         self._wizard_cancelled_subscription = None
         self._capture_validation_task = None
+        self._workspace_layout_load = None
         self._deferred_tasks: set[asyncio.Task] = set()
 
         self._context_name = _TrexContexts.STAGE_CRAFT.value
@@ -121,6 +126,9 @@ class Setup:
         )
         self._sub_load_workfile = event_manager.subscribe_global_custom_event(
             GlobalEventNames.LOAD_PROJECT_PATH.value, self._on_open_workfile
+        )
+        self.__sub_open_workspace = event_manager.subscribe_global_custom_event(
+            GlobalEventNames.OPEN_WORKSPACE.value, self._on_open_workspace
         )
 
         hotkey_manager = _get_global_hotkey_manager()
@@ -161,14 +169,10 @@ class Setup:
 
         settings = carb.settings.get_settings()
         default_layout = settings.get(_DEFAULT_LAYOUT) or ""
-        if default_layout == "stagecraft":
-            # Only force the Home Page layout on a genuine first launch. A stale startup Home layout request
-            # can otherwise race with project opening and pull the user back to Home after the workspace is
-            # already active.
-            stage = self._context.get_stage()
-            has_open_project = bool(stage and not bool(stage.GetRootLayer().anonymous))
-            if not has_open_project:
-                self.__load_layout(_get_quicklayout_config(_LayoutFiles.HOME_PAGE))
+        # Only force the Home Page layout on a genuine first launch. A stale startup Home layout request can otherwise
+        # race with project opening and pull the user back to Home after the workspace is already active.
+        if default_layout == "stagecraft" and not self.__has_open_project():
+            self.__load_layout(_get_quicklayout_config(_LayoutFiles.HOME_PAGE))
         self.__install_light_rig_reference_validation_patch()
         self.__install_stage_open_lighting_undo_patch()
 
@@ -177,8 +181,24 @@ class Setup:
         task.add_done_callback(self._deferred_tasks.discard)
         return task
 
-    def __load_layout(self, layout_file: str) -> None:
-        self.__own_deferred_task(load_layout(layout_file))
+    def __load_layout(self, layout_file: str) -> asyncio.Task:
+        return self.__own_deferred_task(load_layout(layout_file))
+
+    def __load_workspace_layout(self) -> asyncio.Task:
+        """Load the Modding tab, and keep the load while it runs so that a request to show the viewport waits for it."""
+        load = self.__load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        self._workspace_layout_load = load
+        load.add_done_callback(self.__forget_workspace_layout_load)
+        return load
+
+    def __forget_workspace_layout_load(self, load: asyncio.Task):
+        if self._workspace_layout_load is load:
+            self._workspace_layout_load = None
+
+    def __has_open_project(self) -> bool:
+        """Whether the stage is a project file: the Modding tab needs one."""
+        stage = self._context.get_stage()
+        return bool(stage and not stage.GetRootLayer().anonymous)
 
     @classmethod
     def __install_light_rig_reference_validation_patch(cls):
@@ -425,7 +445,7 @@ class Setup:
     def __open_stage_and_load_layout(self, project_path: Path):
         self.__set_stage_open_lighting_undo_disabled(True)
         omni.kit.window.file.open_stage(str(project_path))
-        self.__load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        self.__load_workspace_layout()
 
     def _on_save_as(self, on_save_done: Callable[[bool, str], None] = None):
         self._stage_core_setup.save_as(on_save_done=on_save_done)
@@ -445,7 +465,7 @@ class Setup:
         def _close_dialog(undo_capture_change: bool = False):
             self._capture_swap_undo_dialog_open = False
             if undo_capture_change:
-                self._stage_core_setup.undo()
+                self._undo_or_redo(self._stage_core_setup.undo)
 
         _TrexMessageDialog(
             message="Undoing this action will change the loaded capture.\n\nDo you want to load the previous capture?",
@@ -465,10 +485,18 @@ class Setup:
             if undo_stack and undo_stack[-1].name == self._SWITCH_CAPTURE_COMMAND_NAME:
                 self._show_capture_swap_undo_dialog()
                 return
-        self._stage_core_setup.undo()
+        self._undo_or_redo(self._stage_core_setup.undo)
 
     def _on_redo(self):
-        self._stage_core_setup.redo()
+        self._undo_or_redo(self._stage_core_setup.redo)
+
+    @staticmethod
+    def _undo_or_redo(action: Callable[[], int]) -> None:
+        """Run the window's Undo or Redo, or say why it did nothing: a multi-step edit holds the undo history."""
+        try:
+            action()
+        except _UndoHistoryHeldError as error:
+            _post_notification(str(error), status=_NotificationStatus.WARNING)
 
     def _on_new_workfile(self):
         has_unsaved_project = self.__has_unsaved_project()
@@ -486,7 +514,31 @@ class Setup:
     def __open_layout(self, x, y, b, m):
         if b != 0:
             return
-        self.__load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        self.__load_workspace_layout()
+
+    def _on_open_workspace(self, layout: _LayoutFiles, context_name: str) -> asyncio.Task | None:
+        """Show the open project's viewport: load the Modding tab, as the Modding button does, when no viewport shows.
+
+        Args:
+            layout: The layout to show; StageCraft shows the Modding tab's, `LayoutFiles.WORKSPACE_PAGE`.
+            context_name: The USD context whose project should show; only StageCraft's has a Modding tab.
+
+        Returns:
+            The layout load to wait for, the pending one included; None for another layout or context, without a
+            project, as the Modding button is disabled then, or when the viewport shows.
+        """
+        if layout != _LayoutFiles.WORKSPACE_PAGE or context_name != self._context_name or not self.__has_open_project():
+            return None
+        # The load shows the Viewport window before it lays out the tab: requests that come meanwhile wait for it too.
+        # A finished load stays here until its done callback runs, so check it is still running.
+        if self._workspace_layout_load and not self._workspace_layout_load.done():
+            return self._workspace_layout_load
+        # A layout load closes every window the layout does not show, an open dialog included, so load only when the
+        # Viewport window is not open.
+        viewport_window = omni.ui.Workspace.get_window(_WindowNames.VIEWPORT.value)
+        if viewport_window and viewport_window.visible:
+            return None
+        return self.__load_workspace_layout()
 
     def __open_ingest_layout(self, x, y, b, m):
         if b != 0:
@@ -653,7 +705,7 @@ class Setup:
                 and Path(stage.GetRootLayer().realPath).resolve() == Path(str(project_path)).resolve()
             ):
                 self._capture_core_setup.refresh_capture()
-        self.__load_layout(_get_quicklayout_config(_LayoutFiles.WORKSPACE_PAGE))
+        self.__load_workspace_layout()
         self._sub_wizard_completed = None
         self._wizard_cancelled_subscription = None
 
@@ -671,13 +723,7 @@ class Setup:
     def _update_modding_button_state(self):
         if not self.__sub_sidebar_items:
             return
-        stage = self._context.get_stage()
-        if not stage or self._capture_validation_task:
-            self.__sub_sidebar_items.set_enabled(False)
-            return
-        root_layer = stage.GetRootLayer()
-        has_project = root_layer and not bool(root_layer.anonymous)
-        self.__sub_sidebar_items.set_enabled(bool(has_project))
+        self.__sub_sidebar_items.set_enabled(self.__has_open_project() and not self._capture_validation_task)
 
     def destroy(self):
         """Release StageCraft subscriptions, patches, and owned tasks."""
@@ -687,9 +733,11 @@ class Setup:
             task.cancel()
         self._deferred_tasks.clear()
         self._ingest_activation_task = None
+        self._workspace_layout_load = None
         self.__set_stage_open_lighting_undo_disabled(False)
         self.__uninstall_light_rig_reference_validation_patch()
         self.__uninstall_stage_open_lighting_undo_patch()
         self.__sub_sidebar_items = None
         self.__sub_ingestion_sidebar_item = None
+        self.__sub_open_workspace = None
         _reset_default_attrs(self)

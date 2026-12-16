@@ -21,6 +21,7 @@ from .e2e.test_hotkeys import TestHotkeys
 from .e2e.test_lighting import TestLightingRigSwap
 from .e2e.test_stage_manager import TestStageManagerPropertiesInteraction
 from .e2e.test_startup_chain import TestStartupChain
+from .e2e.test_undo_while_editing import TestUndoWhileEditing
 from .unit.test_commands import TestCommands
 from .unit.test_extension import TestExtensionLifecycle
 from .unit.test_setup import TestSetup as TestSetupUnit
@@ -37,4 +38,5 @@ __all__ = [
     "TestStageManagerPropertiesInteraction",
     "TestStageManagerSchema",
     "TestStartupChain",
+    "TestUndoWhileEditing",
 ]

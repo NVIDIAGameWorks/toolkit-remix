@@ -35,6 +35,7 @@ repo_build.prebuild_link {
     { "${root}/skills", bin_dir.."/skills" },
     { "${root}/skills", bin_dir.."/.agents/skills" },
     { "${root}/.claude/skills/rtx-remix-modding", bin_dir.."/.claude/skills/rtx-remix-modding" },
+    { "${root}/.claude/skills/rtx-remix-modding-runtime", bin_dir.."/.claude/skills/rtx-remix-modding-runtime" },
 }
 
 define_app("lightspeed.app.trex")

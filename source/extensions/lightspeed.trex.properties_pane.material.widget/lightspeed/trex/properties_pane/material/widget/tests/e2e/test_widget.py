@@ -22,9 +22,9 @@ from enum import Enum
 from pathlib import Path
 
 import carb
-import carb.settings
 import carb.eventdispatcher
 import carb.input
+import carb.settings
 import carb.tokens
 import omni.appwindow
 import omni.client
@@ -50,7 +50,7 @@ from omni.flux.validator.factory import BASE_HASH_KEY
 from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import arrange_windows, open_stage
-from pxr import Gf, Sdf, Usd
+from pxr import Gf, Sdf, Usd, UsdShade
 
 MATERIAL_HASH = "BC868CE5A075ABB1"
 MATERIAL_ROOT_PATH = "/RootNode/Looks/"
@@ -1502,6 +1502,64 @@ class TestMaterialPropertyWidget(AsyncTestCase):
             self.assertIsNone(_material_property_wid._SetupUI__menu)
             self.assertIsNone(_material_property_wid._material_menu_task)
 
+        finally:
+            try:
+                await self.__destroy(_window, _material_property_wid)
+            finally:
+                await omni.usd.get_context("").close_stage_async()
+
+    async def test_material_menu_entries_write_the_material_type_they_name(self):
+        """Create a cube's override and convert a shared material through the menu, each to the type it names."""
+        await self.__open_temp_project()
+        _window, _material_property_wid = await self.__setup_widget()
+        usd_context = omni.usd.get_context("")
+        stage = usd_context.get_stage()
+        part = "ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube"
+        cube = stage.GetPrimAtPath(f"/RootNode/meshes/mesh_BAC90CAA733B0859/{part}")
+        shared_identifier = f"{MATERIAL_ROOT_PATH}mat_{MATERIAL_HASH}/Shader.info:mdl:sourceAsset:subIdentifier"
+
+        def get_cube_override_type() -> str | None:
+            """Get the MDL material of the cube's own override, or None while the cube has none."""
+            material, _ = UsdShade.MaterialBindingAPI(cube).ComputeBoundMaterial()
+            if material.GetPath().GetParentPath() != cube.GetPath():
+                return None
+            return UsdShade.Shader(material.GetPrim().GetChild("Shader")).GetSourceAssetSubIdentifier("mdl")
+
+        async def choose(prim_path: str, entry: str) -> None:
+            """Select an object, open the material menu and pick an entry, as the user does."""
+            usd_context.get_selection().set_selected_prim_paths([prim_path], False)
+            await ui_test.human_delay(10)
+            menu_image = ui_test.find(f"{_window.title}//Frame/**/Image[*].identifier=='menu_burger_image'")
+            self.assertIsNotNone(menu_image)
+            await menu_image.click()
+            await _wait_for_material_actions()
+            await ui_test.menu.select_context_menu(entry)
+            await ui_test.human_delay()
+
+        async def wait_for(read, expected: str, entry: str) -> None:
+            """Wait until the stage shows what an entry wrote."""
+            for _ in range(120):
+                if read() == expected:
+                    return
+                await ui_test.human_delay(1)
+            self.fail(f"{entry} did not write {expected} within 120 updates")
+
+        try:
+            # On a cube of a replacement, each Create Material Override entry gives it its own material of that type.
+            for entry, expected in (
+                ("Create Material Override (Translucent)", "AperturePBR_Translucent"),
+                ("Create Material Override (Opaque)", "AperturePBR_Opacity"),
+            ):
+                await choose(f"/RootNode/instances/inst_BAC90CAA733B0859_0/{part}", entry)
+                await wait_for(get_cube_override_type, expected, entry)
+
+            # On a captured object, each Convert entry changes the shared capture material to that type.
+            for entry, expected in (
+                ("Convert to Translucent", "AperturePBR_Translucent"),
+                ("Convert to Opaque", "AperturePBR_Opacity"),
+            ):
+                await choose("/RootNode/instances/inst_0AB745B8BEE1F16B_0/mesh", entry)
+                await wait_for(lambda: stage.GetAttributeAtPath(shared_identifier).Get(), expected, entry)
         finally:
             try:
                 await self.__destroy(_window, _material_property_wid)

@@ -16,10 +16,15 @@
 """
 
 __all__ = [
+    "ComfyUIBusyError",
     "ComfyUICore",
+    "ComfyUICoreDestroyedError",
     "ComfyUIRetargetState",
+    "ComfyUISkippedPrim",
     "ComfyUISubmission",
     "ComfyUISubmissionResult",
+    "ComfyUIWorkflowError",
+    "ResolverOption",
 ]
 
 import asyncio
@@ -31,6 +36,7 @@ import re
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
+from enum import Enum
 from typing import Any
 
 import carb
@@ -39,24 +45,25 @@ from lightspeed.trex.asset_pipeline.core.jobs import TextureOptimizationJob, add
 from lightspeed.trex.asset_pipeline.core.jobs.apply_handler import SaveTextureMetadataHandler
 from lightspeed.trex.asset_pipeline.core.jobs.models import ReferenceTarget
 from lightspeed.trex.asset_pipeline.core.jobs.reference_apply import capture_reference_indices
-from lightspeed.trex.asset_pipeline.core.worker import run_in_worker_thread
+from lightspeed.trex.asset_pipeline.core.worker import await_settled, run_in_worker_thread
 from omni.flux.job_queue.core import get_job_queue
 from omni.flux.job_queue.core.enums import JobState
 from omni.flux.job_queue.core.errors import QueueSubmissionError
 from omni.flux.job_queue.core.job import ApplyBinding, JobGraph
+from omni.flux.job_queue.core.models import QueueJob
 from omni.flux.asset_importer.core.data_models import TEXTURE_TYPE_INPUT_MAP
 from omni.flux.utils.common.omni_url import OmniUrl
-from omni.flux.utils.common.materials import get_bound_material, get_materials_from_prim_paths
+from omni.flux.utils.common.materials import get_bound_material
 from omni.flux.utils.common.progress import INDETERMINATE_PROGRESS_TOTAL, run_worker_with_latest_progress
 from omni.usd import get_composed_references_from_prim, get_context
 from pxr import Sdf, Tf, Usd, UsdGeom, UsdShade
 
 from lightspeed.trex.asset_replacements.core.shared.data_models import AssetReplacementsValidators
-from lightspeed.trex.texture_replacements.core.shared import TextureReplacementsCore
+from lightspeed.trex.material_replacements.core.shared import MaterialReplacementsCore
 from lightspeed.trex.utils.common.prim_utils import get_prototype
 
-from .api import ComfyUIAPI
-from .connection import get_connected_endpoint, set_connected_endpoint
+from .api import ComfyUIAPI, ComfyUIConnectionError, ComfyUIResponseError
+from .connection import get_connected_endpoint, grant_submission_endpoint, set_connected_endpoint
 from .constants import COMFYUI_PROCESSED_FOLDER
 from .enums import (
     WORKFLOW_TYPES_BY_CATEGORY,
@@ -67,6 +74,8 @@ from .enums import (
     MeshReferenceSelection,
     OutputApplyBehavior,
     RemixType,
+    WorkflowCategory,
+    WorkflowSourceType,
 )
 from .apply_handler import ComfyUIAssetApplyHandler, ComfyUITextureApplyHandler
 from .events import publish_comfyui_event
@@ -94,7 +103,10 @@ from .resolvers import (
     SelectedTextureResolver,
     StageExpandingResolver,
     ValueResolver,
+    create_resolver,
+    get_resolver_rule,
     is_remix_reference,
+    normalize_native_value,
 )
 from .settings import ComfyUISettings
 from .url import Endpoint, build_url, canonical_endpoint
@@ -108,6 +120,51 @@ def _stage_references(prim: Usd.Prim, layer_stack: list[Sdf.Layer]) -> list[tupl
     return [(reference, layer) for reference, layer in get_composed_references_from_prim(prim) if layer in layer_stack]
 
 
+class ComfyUIBusyError(RuntimeError):
+    """Report a request that overlaps an operation or uses a stale target."""
+
+
+class ComfyUICoreDestroyedError(RuntimeError):
+    """Report a request that lost its core during extension shutdown."""
+
+
+class ComfyUIWorkflowError(RuntimeError):
+    """Report a workflow or target that cannot produce jobs."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ResolverOption:
+    """Describe a resolver and the conditions that let a workflow use it.
+
+    Attributes:
+        resolver_type: Class that resolves the input value.
+        requires: Accepted resolver labels for each required input, by port ID.
+        unavailable_reason: Reason the workflow cannot use this option, or None if it can.
+    """
+
+    resolver_type: type[ValueResolver]
+    requires: dict[str, tuple[str, ...]]
+    unavailable_reason: str | None = None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ComfyUISkippedPrim:
+    """Identify one prim that cannot supply the workflow inputs."""
+
+    prim_path: str
+    reason: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _WorkflowRunTarget:
+    """Capture the connection, stage, and edit layer for a Run request."""
+
+    connection_generation: int
+    endpoint: Endpoint
+    stage: Usd.Stage
+    edit_layer: Sdf.Layer
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class ComfyUISubmission:
     """Carry the exact graphs prepared for one user submission.
@@ -115,10 +172,14 @@ class ComfyUISubmission:
     Attributes:
         graphs: Independently submitted graphs in deterministic order. Skipped items are not included.
         skip_reasons: Exact first-job reasons for excluded graphs, in preparation order.
+        skipped_prims: Prim paths and the reasons that prevent their submission.
+        queued_jobs: Handles in committed queue order after a Run request. Empty before submission.
     """
 
     graphs: tuple[JobGraph, ...]
     skip_reasons: tuple[str, ...]
+    skipped_prims: tuple[ComfyUISkippedPrim, ...] = ()
+    queued_jobs: tuple[QueueJob, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -128,10 +189,12 @@ class ComfyUISubmissionResult:
     Attributes:
         submitted_count: Graphs durably accepted by the queue.
         failed_count: Graphs that were rejected or not attempted after cancellation or shutdown.
+        queued_jobs: Handles returned by the queue in execution order.
     """
 
     submitted_count: int
     failed_count: int
+    queued_jobs: tuple[QueueJob, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -154,7 +217,25 @@ class ComfyUIRetargetState:
         return self.is_queued and self.connected_endpoint is not None and self.saved_endpoint != self.connected_endpoint
 
 
-_GraphCandidate = tuple[UsdShade.Material | None, Usd.Prim, list[str], tuple[ReferenceTarget, ...], dict[str, str]]
+@dataclasses.dataclass(slots=True)
+class _MaterialCandidate:
+    """Keep the paths that select a material separate from its mesh owners."""
+
+    material: UsdShade.Material
+    owners: dict[str, None] = dataclasses.field(default_factory=dict)
+    origins: dict[str, None] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(slots=True)
+class _GraphCandidate:
+    """Describe the input, Apply targets, and originating paths for one graph."""
+
+    material: UsdShade.Material | None
+    prim: Usd.Prim
+    owner_paths: list[str]
+    owners: tuple[ReferenceTarget, ...] = ()
+    overrides: dict[str, str] = dataclasses.field(default_factory=dict)
+    origins: tuple[str, ...] = ()
 
 
 def _normalize_json_value(value: Any) -> Any:
@@ -224,7 +305,7 @@ def _get_workflow_status_message(error: BaseException) -> str:
     """
     if isinstance(error, asyncio.CancelledError):
         return "Workflow loading was canceled. Select the workflow to try again."
-    if isinstance(error, (TypeError, ValueError, KeyError)):
+    if isinstance(error, (ComfyUIResponseError, TypeError, ValueError, KeyError)):
         return (
             "ComfyUI returned workflow information that RTX Remix could not read. "
             "Update the RTX Remix ComfyUI nodes and try again."
@@ -595,18 +676,7 @@ class ComfyUICore:
             return
         api = self.api
         try:
-            api_workflow, full_workflow = await api.get_workflow_data(workflow.source_type, workflow.name)
-            loaded_workflow = Workflow.from_litegraph_dict(
-                api_workflow,
-                full_workflow=full_workflow,
-                name=workflow.name,
-                context_name=self._context_name,
-            )
-            loaded_workflow.source_type = workflow.source_type
-            loaded_workflow.category = workflow.category
-            loaded_workflow.display_name = workflow.display_name
-            loaded_workflow.description = workflow.description
-            loaded_workflow.workflow_type = workflow.workflow_type
+            loaded_workflow = await self._fetch_workflow(workflow, api=api)
         except asyncio.CancelledError as error:
             self._handle_workflow_load_failure(error, generation, api, workflow_published=False)
             raise
@@ -639,6 +709,381 @@ class ComfyUICore:
         except (RuntimeError, asyncio.CancelledError) as error:
             self._handle_workflow_load_failure(error, generation, api, workflow_published=True)
             raise
+
+    async def _fetch_workflow(self, workflow: Workflow, *, api: ComfyUIAPI) -> Workflow:
+        """Fetch workflow data and active preset defaults without a panel change."""
+        self._ensure_active()
+        if workflow.source_type is None:
+            raise ValueError("The ComfyUI workflow source_type is missing.")
+        try:
+            api_workflow, full_workflow = await api.get_workflow_data(workflow.source_type, workflow.name)
+        except (ComfyUIConnectionError, ComfyUIResponseError):
+            self._ensure_active()
+            raise
+        self._ensure_active()
+        loaded_workflow = Workflow.from_litegraph_dict(
+            api_workflow, full_workflow=full_workflow, name=workflow.name, context_name=self._context_name
+        )
+        loaded_workflow.source_type = workflow.source_type
+        loaded_workflow.category = workflow.category
+        loaded_workflow.display_name = workflow.display_name
+        loaded_workflow.description = workflow.description
+        loaded_workflow.workflow_type = workflow.workflow_type
+        return loaded_workflow
+
+    async def list_workflows(self) -> list[tuple[Workflow, str | None]]:
+        """Read fresh workflows with their queue validation errors, if any."""
+        self._ensure_active()
+        api = self.api
+        generation = self._connect_generation
+        entries = await self._get_request_workflows(api)
+        self._check_request_connection(generation, api.base_url)
+        results = []
+        for entry in entries:
+            workflow = entry
+            reason = None
+            try:
+                workflow = await self._fetch_workflow(entry, api=api)
+                self._configure_request_inputs(workflow, {})
+                self._validate_workflow(workflow)
+            except (ComfyUIResponseError, ComfyUIWorkflowError, TypeError, ValueError, KeyError) as error:
+                reason = str(error)
+            self._check_request_connection(generation, api.base_url)
+            results.append((workflow, reason))
+        return results
+
+    async def queue_workflow(
+        self,
+        name: str,
+        prim_paths: list[str],
+        inputs: dict[str, tuple[str, dict[str, object]]],
+        source_type: WorkflowSourceType | None = None,
+    ) -> ComfyUISubmission:
+        """Add a fresh workflow to the shared queue without changing the panel or stage.
+
+        Args:
+            name: Exact server workflow name.
+            prim_paths: Explicit prim targets. The viewport selection is not used.
+            inputs: Resolver overrides by port ID or unique input name. Use enum member names. If the label matches
+                the preset resolver, omitted parameters keep their values.
+            source_type: Required source when both sources contain the name.
+        """
+
+        self._ensure_active()
+        self._begin_operation(ComfyUIOperation.JOB_PREPARATION)
+        try:
+            stage, _, _ = self._get_submission_target()
+            endpoint = canonical_endpoint(self._settings.protocol.scheme, self._settings.host, self._settings.port)
+            target = _WorkflowRunTarget(self._connect_generation, endpoint, stage, stage.GetEditTarget().GetLayer())
+            api = self.api
+            workflows = [
+                workflow
+                for workflow in await self._get_request_workflows(api)
+                if workflow.name == name and (source_type is None or workflow.source_type is source_type)
+            ]
+            self._check_workflow_run_target(target)
+            if not workflows:
+                raise ValueError(f"Unknown ComfyUI workflow: {name}")
+            if len(workflows) != 1:
+                raise ValueError(f"ComfyUI workflow '{name}' exists in both sources. Set source_type.")
+            try:
+                workflow = await self._fetch_workflow(workflows[0], api=api)
+            except (TypeError, ValueError, KeyError) as error:
+                raise ComfyUIResponseError(f"Invalid ComfyUI workflow export: {error}") from error
+            self._check_workflow_run_target(target)
+            inherited_files = self._configure_request_inputs(workflow, inputs)
+        finally:
+            self._finish_operation()
+
+        submission = await self.prepare_submission(
+            prim_paths=prim_paths, workflow=workflow, _inherited_files=inherited_files
+        )
+        self._check_workflow_run_target(target)
+        if not submission.graphs:
+            reasons = "; ".join(f"{item.prim_path}: {item.reason}" for item in submission.skipped_prims)
+            if not reasons:
+                reasons = "; ".join(dict.fromkeys(submission.skip_reasons))
+            raise ValueError(f"No ComfyUI jobs could be built. {reasons}")
+        result = await self.submit_prepared_submission(submission, _run_target=target)
+        if result.failed_count:
+            raise RuntimeError("The job queue refused the ComfyUI submission. No graphs were added.")
+        return dataclasses.replace(submission, queued_jobs=result.queued_jobs)
+
+    @staticmethod
+    def get_input_options(workflow: Workflow) -> dict[str, tuple[ResolverOption, ...]]:
+        """List the resolver options and their requirements for each input port.
+
+        Args:
+            workflow: Workflow whose inputs and output Apply settings define the options.
+
+        Returns:
+            Options in catalog order for each port ID, including options the workflow cannot use.
+        """
+        mesh_inputs = [item for item in workflow.inputs if item.remix_type is RemixType.MESH_FILE_PATH]
+        replace_mesh = any(
+            output.remix_type is RemixType.MESH_FILE_PATH and output.apply_behavior is OutputApplyBehavior.REPLACE
+            for output in workflow.output_specs
+        )
+        options_by_port: dict[str, tuple[ResolverOption, ...]] = {}
+        # Texture options depend on both the scope and availability of the mesh options.
+        for mesh_input in mesh_inputs:
+            options_by_port[mesh_input.port_id] = tuple(
+                ResolverOption(
+                    resolver_type,
+                    {},
+                    "Replace does not accept a Constant mesh input. "
+                    "Use Selected Mesh or All Meshes, or set the mesh output to Append."
+                    if replace_mesh and issubclass(resolver_type, ConstantResolver)
+                    else None,
+                )
+                for resolver_type in get_resolver_rule(mesh_input.remix_type, mesh_input.native_type).options
+            )
+
+        mesh_port_id = mesh_inputs[0].port_id if mesh_inputs else None
+        mesh_options_by_texture: dict[type[ValueResolver], list[ResolverOption]] = {}
+        if mesh_port_id is not None:
+            for mesh_option in options_by_port[mesh_port_id]:
+                if issubclass(mesh_option.resolver_type, ConstantResolver):
+                    texture_resolver_type = ConstantResolver
+                elif issubclass(mesh_option.resolver_type, StageExpandingResolver):
+                    texture_resolver_type = AllStageTexturesResolver
+                else:
+                    texture_resolver_type = SelectedTextureResolver
+                mesh_options_by_texture.setdefault(texture_resolver_type, []).append(mesh_option)
+
+        for workflow_input in workflow.inputs:
+            if workflow_input.remix_type is RemixType.MESH_FILE_PATH:
+                continue
+            options = []
+            for resolver_type in get_resolver_rule(workflow_input.remix_type, workflow_input.native_type).options:
+                requires = {}
+                unavailable_reason = None
+                if mesh_port_id is not None and workflow_input.remix_type is RemixType.TEXTURE_FILE_PATH:
+                    mesh_options = next(
+                        (
+                            options
+                            for scope, options in mesh_options_by_texture.items()
+                            if issubclass(resolver_type, scope)
+                        ),
+                        None,
+                    )
+                    labels = tuple(option.resolver_type.label for option in mesh_options) if mesh_options else ()
+                    requires[mesh_port_id] = labels
+                    if not mesh_options:
+                        unavailable_reason = (
+                            f"No resolver for mesh input '{mesh_port_id}' supports {resolver_type.label}. "
+                            "Choose another texture resolver."
+                        )
+                    elif all(option.unavailable_reason is not None for option in mesh_options):
+                        unavailable_reason = (
+                            f"{resolver_type.label} requires {' or '.join(labels)} on mesh input '{mesh_port_id}'. "
+                            "Replace does not support that combination. Set the mesh output to Append, "
+                            "or choose a different mesh and texture resolver."
+                        )
+                options.append(ResolverOption(resolver_type, requires, unavailable_reason))
+            options_by_port[workflow_input.port_id] = tuple(options)
+        return options_by_port
+
+    async def _get_request_workflows(self, api: ComfyUIAPI) -> list[Workflow]:
+        """Read one catalog entry per source and name without publishing a panel event."""
+        workflows = {}
+        try:
+            entries = await api.get_workflow_list(require_catalog=True)
+        except (ComfyUIConnectionError, ComfyUIResponseError):
+            self._ensure_active()
+            raise
+        self._ensure_active()
+        for workflow in entries:
+            key = (workflow.source_type, workflow.name)
+            if key not in workflows or workflow.category is WorkflowCategory.API:
+                workflows[key] = workflow
+        return list(workflows.values())
+
+    def _configure_request_inputs(
+        self, workflow: Workflow, inputs: dict[str, tuple[str, dict[str, object]]]
+    ) -> dict[str, str]:
+        """Set request parameters without resetting parameters on the active preset resolver.
+
+        Args:
+            workflow: Request-owned workflow with the active preset values.
+            inputs: Resolver labels and parameter values by port ID or unique input name.
+
+        Returns:
+            Inherited file values by port ID. Do not access those files until authorization succeeds.
+
+        Raises:
+            ValueError: If a request input, resolver, parameter, or parameter value is invalid.
+        """
+        configured = set()
+        explicit_files = set()
+        for key, (label, parameter_values) in inputs.items():
+            matches = [item for item in workflow.inputs if item.port_id == key]
+            if not matches:
+                matches = [item for item in workflow.inputs if item.label == key]
+            if len(matches) != 1:
+                raise ValueError(f"Unknown or ambiguous ComfyUI input: {key}. Use its port_id.")
+            workflow_input = matches[0]
+            if workflow_input.port_id in configured:
+                raise ValueError(f"ComfyUI input '{workflow_input.port_id}' occurs more than once.")
+            configured.add(workflow_input.port_id)
+            options = get_resolver_rule(workflow_input.remix_type, workflow_input.native_type).options
+            resolver_type = next((option for option in options if option.label == label), None)
+            if resolver_type is None:
+                allowed = ", ".join(option.label for option in options)
+                raise ValueError(f"Input '{key}' does not accept resolver '{label}'. Use: {allowed}.")
+            if workflow_input.value.label != label:
+                workflow_input.value = create_resolver(
+                    resolver_type, workflow_input.native_type, workflow_input.default_value, self._context_name
+                )
+            parameters = {parameter.name: parameter for parameter in workflow_input.value.parameters}
+            for parameter_name, raw_value in parameter_values.items():
+                parameter = parameters.get(parameter_name)
+                if parameter is None:
+                    accepted = ", ".join(parameters) or "none"
+                    raise ValueError(
+                        f"Input '{key}' does not accept parameter '{parameter_name}'. Accepted parameters: {accepted}."
+                    )
+                value_type = parameter.value_type
+                value = raw_value
+                if issubclass(value_type, Enum):
+                    value = value_type.__members__.get(raw_value) if isinstance(raw_value, str) else None
+                    choices = parameter.choices
+                    if value is None or (choices is not None and value not in choices):
+                        names = value_type.__members__ if choices is None else (choice.name for choice in choices)
+                        raise ValueError(
+                            f"Input '{key}' parameter '{parameter_name}' does not accept {raw_value!r}. "
+                            f"Use: {', '.join(names)}."
+                        )
+                try:
+                    if not issubclass(value_type, Enum):
+                        if value is None:
+                            raise TypeError(f"Workflow value must be {value_type.__name__}")
+                        value = normalize_native_value(value_type, value)
+                        if isinstance(value, float) and not math.isfinite(value):
+                            raise ValueError("Choose a finite number.")
+                        if parameter.choices is not None and value not in parameter.choices:
+                            raise ValueError(f"Use one of: {', '.join(map(str, parameter.choices))}.")
+                    parameter.set_value(value)
+                except (TypeError, ValueError) as error:
+                    raise ValueError(f"Input '{key}' parameter '{parameter_name}': {error}") from error
+                if (
+                    isinstance(workflow_input.value, ConstantResolver)
+                    and parameter_name == "value"
+                    and isinstance(value, pathlib.Path)
+                ):
+                    explicit_files.add(workflow_input.port_id)
+        inherited_files = {}
+        for workflow_input in workflow.inputs:
+            resolver = workflow_input.value
+            if not isinstance(resolver, ConstantResolver):
+                continue
+            value = resolver.value
+            if isinstance(value, pathlib.Path):
+                if not value.is_absolute() or (workflow_input.port_id in explicit_files and not value.is_file()):
+                    raise ValueError(f"Input '{workflow_input.port_id}' needs an absolute path to an existing file.")
+                if workflow_input.port_id not in explicit_files:
+                    inherited_files[workflow_input.port_id] = _to_file_source_url(value)
+            if isinstance(value, float) and not math.isfinite(value):
+                raise ValueError(f"Input '{workflow_input.port_id}' needs a finite number.")
+        return inherited_files
+
+    @staticmethod
+    def _validate_request_file_bindings(graphs: list[JobGraph], inherited_files: dict[str, str]) -> None:
+        """Refuse inherited files unless another binding authorizes the same asset."""
+        bindings = dict.fromkeys(
+            file_binding
+            for graph in graphs
+            if graph.jobs[0].skip_reason is None
+            for graph_binding in graph.literal_inputs
+            if graph_binding.port is ComfyUIJob.WORKFLOW_REQUEST
+            for file_binding in graph_binding.value.input_bindings
+        )
+        # Compare the same source with the same upload mode. A USD mesh upload includes dependencies.
+        authorized = {
+            (binding.remix_type, binding.source) for binding in bindings if binding.port_id not in inherited_files
+        }
+        for binding in bindings:
+            if binding.port_id not in inherited_files:
+                continue
+            if (binding.remix_type, binding.source) not in authorized:
+                raise ValueError(
+                    f"Input '{binding.port_id}' needs an explicit Constant value to authorize the file upload."
+                )
+        for port_id, path in dict.fromkeys(
+            (binding.port_id, binding.source) for binding in bindings if binding.port_id in inherited_files
+        ):
+            if not pathlib.Path(path).is_file():
+                raise ValueError(f"Input '{port_id}' needs an absolute path to an existing file.")
+
+    def _check_request_connection(self, generation: int, base_url: str) -> None:
+        """Refuse a request after a disconnect or change of connection."""
+        self._ensure_active()
+        if generation != self._connect_generation or base_url != self.base_url:
+            raise ComfyUIBusyError("The ComfyUI connection changed. Try again.")
+
+    def _check_workflow_run_target(self, target: _WorkflowRunTarget) -> None:
+        """Refuse a Run request if its connection, stage, or edit layer changed."""
+        self._check_request_connection(target.connection_generation, build_url(*target.endpoint))
+        context = get_context(self._context_name)
+        stage = context.get_stage() if context else None
+        if stage is not target.stage or stage.GetEditTarget().GetLayer() != target.edit_layer:
+            raise ComfyUIBusyError("The project or edit layer changed while preparing ComfyUI jobs. Try again.")
+
+    @staticmethod
+    def _validate_workflow(workflow: Workflow) -> None:
+        """Validate the workflow outputs and the current resolver options.
+
+        Raises:
+            RuntimeError: If the workflow cannot process its outputs or replace a mesh reference.
+            ResolverConfigurationError: If the workflow uses unsupported or incompatible input resolvers.
+        """
+        texture_outputs = tuple(
+            output for output in workflow.output_specs if output.remix_type is RemixType.TEXTURE_FILE_PATH
+        )
+        mesh_outputs = tuple(
+            output for output in workflow.output_specs if output.remix_type is RemixType.MESH_FILE_PATH
+        )
+        output_keys = tuple(output.node_id for output in (*texture_outputs, *mesh_outputs))
+        if len(output_keys) != len(set(output_keys)):
+            raise ComfyUIWorkflowError("Every processable ComfyUI output must have one unique node key.")
+        if len(mesh_outputs) > 1:
+            raise ComfyUIWorkflowError("A ComfyUI asset workflow must declare exactly one mesh output.")
+        if not mesh_outputs and not texture_outputs:
+            raise ComfyUIWorkflowError("The ComfyUI workflow does not declare a processable file output.")
+        mesh_inputs = [item for item in workflow.inputs if item.remix_type is RemixType.MESH_FILE_PATH]
+        if len(mesh_inputs) > 1 and (
+            mesh_outputs or any(not isinstance(item.value, ConstantResolver) for item in mesh_inputs)
+        ):
+            raise ResolverConfigurationError("A ComfyUI asset workflow may declare at most one mesh input.")
+        if not mesh_inputs and mesh_outputs and mesh_outputs[0].apply_behavior is OutputApplyBehavior.REPLACE:
+            raise ComfyUIWorkflowError("Replace needs a mesh input. Add a mesh input or set the mesh output to Append.")
+
+        inputs_by_port = {item.port_id: item for item in workflow.inputs}
+        input_options = ComfyUICore.get_input_options(workflow)
+        active_options = {}
+        for port_id, options in input_options.items():
+            current_type = type(inputs_by_port[port_id].value)
+            by_type = {option.resolver_type: option for option in options}
+            option = next((by_type[base] for base in current_type.__mro__ if base in by_type), None)
+            if option is None:
+                accepted = ", ".join(item.resolver_type.label for item in options if item.unavailable_reason is None)
+                raise ResolverConfigurationError(
+                    f"Input '{port_id}' does not accept resolver '{current_type.label}'. Use: {accepted or 'none'}."
+                )
+            active_options[port_id] = option
+        for port_id, option in active_options.items():
+            workflow_input = inputs_by_port[port_id]
+            if option.unavailable_reason is not None:
+                message = f"Input '{port_id}': {option.unavailable_reason}"
+                if workflow_input.remix_type is RemixType.MESH_FILE_PATH:
+                    raise ComfyUIWorkflowError(message)
+                raise ResolverConfigurationError(message)
+            for required_port_id, labels in option.requires.items():
+                if active_options[required_port_id].resolver_type.label not in labels:
+                    raise ResolverConfigurationError(
+                        f"Input '{port_id}' uses {workflow_input.value.label}. Set input '{required_port_id}' to "
+                        f"{' or '.join(labels)}, or choose a texture resolver with the same scope as the mesh input."
+                    )
 
     def _handle_workflow_load_failure(
         self,
@@ -686,6 +1131,10 @@ class ComfyUICore:
         prim_paths: list[str] | None = None,
         progress: Callable[[int, int, Any], Any] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        *,
+        workflow: Workflow | None = None,
+        skipped_prims: list[ComfyUISkippedPrim] | None = None,
+        _inherited_files: dict[str, str] | None = None,
     ) -> list[JobGraph]:
         """Build one material graph for review against the current ComfyUI endpoint.
 
@@ -696,6 +1145,9 @@ class ComfyUICore:
             prim_paths: Explicit selection snapshot, or the current USD selection when omitted.
             progress: Optional callback receiving current count, total count, and a status message.
             is_cancelled: Optional callback returning whether the caller requested cancellation.
+            workflow: Request-owned workflow, or the panel workflow when omitted.
+            skipped_prims: Optional collection for excluded prim paths and their reasons.
+            _inherited_files: Run file values that require authorization before enqueue.
 
         Returns:
             One two-stage graph per unique selected material, or an empty list when cancelled.
@@ -706,15 +1158,21 @@ class ComfyUICore:
         self._ensure_active()
         self._begin_operation(ComfyUIOperation.JOB_PREPARATION)
         try:
-            needs_connect = not self._is_current_runtime_endpoint()
-            if needs_connect:
+            if workflow is None and not self._is_current_runtime_endpoint():
                 await self.connect()
-                if self._state != ComfyUIState.RUNNING or self._connected_base_url != self.base_url:
+                if not self.is_connected:
                     raise RuntimeError("Could not connect to the current ComfyUI endpoint")
 
-            graphs = await self._create_job_graphs(prim_paths=prim_paths, progress=progress, is_cancelled=is_cancelled)
+            graphs = await self._create_job_graphs(
+                prim_paths=prim_paths,
+                progress=progress,
+                is_cancelled=is_cancelled,
+                workflow=workflow,
+                skipped_prims=skipped_prims,
+                inherited_files=_inherited_files,
+            )
             self._ensure_active()
-            if not self._is_current_runtime_endpoint():
+            if workflow is None and not self._is_current_runtime_endpoint():
                 raise RuntimeError("Cannot prepare jobs without a current ComfyUI endpoint")
             return graphs
         finally:
@@ -725,6 +1183,9 @@ class ComfyUICore:
         prim_paths: list[str] | None = None,
         progress: Callable[[int, int, Any], Any] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        *,
+        workflow: Workflow | None = None,
+        _inherited_files: dict[str, str] | None = None,
     ) -> ComfyUISubmission:
         """Prepare valid graphs and preserve the reasons for excluded selections.
 
@@ -732,18 +1193,32 @@ class ComfyUICore:
             prim_paths: Explicit selection snapshot, or the current USD selection when omitted.
             progress: Optional callback receiving current count, total count, and a status message.
             is_cancelled: Optional callback returning whether the caller requested cancellation.
+            workflow: Request-owned workflow, or the panel workflow when omitted.
+            _inherited_files: Run file values that require authorization before enqueue.
 
         Returns:
             Valid graphs and the exact reasons for excluded graphs. Empty when cancelled.
         """
-        graphs = tuple(await self.prepare_jobs(prim_paths=prim_paths, progress=progress, is_cancelled=is_cancelled))
+        skipped_prims = []
+        graphs = tuple(
+            await self.prepare_jobs(
+                prim_paths=prim_paths,
+                progress=progress,
+                is_cancelled=is_cancelled,
+                workflow=workflow,
+                skipped_prims=skipped_prims,
+                _inherited_files=_inherited_files,
+            )
+        )
         valid_graphs = tuple(graph for graph in graphs if graph.jobs[0].skip_reason is None)
         skip_reasons = tuple(graph.jobs[0].skip_reason for graph in graphs if graph.jobs[0].skip_reason is not None)
-        return ComfyUISubmission(valid_graphs, skip_reasons)
+        return ComfyUISubmission(valid_graphs, skip_reasons, tuple(skipped_prims))
 
     async def submit_prepared_submission(
         self,
         submission: ComfyUISubmission,
+        *,
+        _run_target: _WorkflowRunTarget | None = None,
     ) -> ComfyUISubmissionResult:
         """Add every prepared material graph to the queue in one transaction.
 
@@ -753,9 +1228,10 @@ class ComfyUICore:
 
         Args:
             submission: Exact core-prepared submission accepted by the user.
+            _run_target: Request target to check before enqueue. Panel submissions do not supply this target.
 
         Returns:
-            Exact successful and failed graph counts.
+            Graph counts and committed handles in queue order.
 
         Raises:
             RuntimeError: If extension shutdown invalidated this runtime.
@@ -763,15 +1239,33 @@ class ComfyUICore:
         self._ensure_active()
         self._begin_operation(ComfyUIOperation.QUEUE_SUBMISSION)
         try:
-            graphs = submission.graphs
-            try:
-                await run_in_worker_thread(get_job_queue().submit_graphs, graphs)
-            except (QueueSubmissionError, RuntimeError) as error:
-                carb.log_warn(f"Failed to add ComfyUI material jobs to the queue: {error}")
-                return ComfyUISubmissionResult(submitted_count=0, failed_count=len(graphs))
-            return ComfyUISubmissionResult(submitted_count=len(graphs), failed_count=0)
+            return await await_settled(self._commit_submission(submission, _run_target))
         finally:
             self._finish_operation()
+
+    async def _commit_submission(
+        self, submission: ComfyUISubmission, run_target: _WorkflowRunTarget | None
+    ) -> ComfyUISubmissionResult:
+        """Persist the batch and publish scheduler readiness only for accepted jobs."""
+        queue = get_job_queue()
+        graphs = submission.graphs
+
+        def enqueue() -> list[QueueJob]:
+            """Check request provenance immediately before the queue accepts the batch."""
+            if run_target is not None:
+                self._check_workflow_run_target(run_target)
+            return queue.submit_graphs(graphs)
+
+        try:
+            handles = tuple(await run_in_worker_thread(enqueue))
+        except (ComfyUIBusyError, ComfyUICoreDestroyedError):
+            raise
+        except (QueueSubmissionError, RuntimeError) as error:
+            carb.log_warn(f"Failed to add ComfyUI material jobs to the queue: {error}")
+            return ComfyUISubmissionResult(submitted_count=0, failed_count=len(graphs))
+        if handles and run_target is not None and run_target.connection_generation == self._connect_generation:
+            grant_submission_endpoint(self._context_name, run_target.endpoint, queue)
+        return ComfyUISubmissionResult(submitted_count=len(graphs), failed_count=0, queued_jobs=handles)
 
     def get_workflow_request(self, job: ComfyUIJob) -> ComfyUIWorkflowRequest:
         """Resolve the exact typed workflow request persisted for a queue job.
@@ -1078,9 +1572,10 @@ class ComfyUICore:
         Raises:
             RuntimeError: If no stage is open.
         """
-        stage = get_context(self._context_name).get_stage()
+        context = get_context(self._context_name)
+        stage = context.get_stage() if context else None
         if stage is None:
-            raise RuntimeError(
+            raise ComfyUIWorkflowError(
                 "Open a project to select materials for new ComfyUI jobs. Existing queued jobs can continue."
             )
         root_layer = stage.GetRootLayer()
@@ -1092,6 +1587,10 @@ class ComfyUICore:
         prim_paths: list[str] | None = None,
         progress: Callable[[int, int, Any], Any] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        *,
+        workflow: Workflow | None = None,
+        skipped_prims: list[ComfyUISkippedPrim] | None = None,
+        inherited_files: dict[str, str] | None = None,
     ) -> list[JobGraph]:
         """Create output-driven texture or asset graphs for one workflow.
 
@@ -1099,6 +1598,9 @@ class ComfyUICore:
             prim_paths: Explicit selection snapshot, or the current USD selection when omitted.
             progress: Optional callback receiving current count, total count, and a status message.
             is_cancelled: Optional callback returning whether the caller requested cancellation.
+            workflow: Request-owned workflow, or the panel workflow when omitted.
+            skipped_prims: Optional collection for excluded prim paths and their reasons.
+            inherited_files: Run file values that require authorization before enqueue.
 
         Returns:
             Executable graphs in deterministic candidate order.
@@ -1106,55 +1608,40 @@ class ComfyUICore:
         Raises:
             RuntimeError: If the workflow, stage, output lane, or eligible candidates are unavailable.
         """
-        if self._workflow is None:
+        if workflow is None:
+            workflow = self._workflow
+        if workflow is None:
             raise RuntimeError("No ComfyUI workflow is selected")
-
-        workflow = deepcopy(self._workflow)
-        texture_outputs = tuple(
-            output for output in workflow.output_specs if output.remix_type is RemixType.TEXTURE_FILE_PATH
-        )
+        workflow = deepcopy(workflow)
+        self._validate_workflow(workflow)
         mesh_outputs = tuple(
             output for output in workflow.output_specs if output.remix_type is RemixType.MESH_FILE_PATH
         )
-        output_keys = tuple(output.node_id for output in (*texture_outputs, *mesh_outputs))
-        if len(output_keys) != len(set(output_keys)):
-            raise RuntimeError("Every processable ComfyUI output must have one unique node key.")
-        if len(mesh_outputs) > 1:
-            raise RuntimeError("A ComfyUI asset workflow must declare exactly one mesh output.")
-        if not mesh_outputs and not texture_outputs:
-            raise RuntimeError("The ComfyUI workflow does not declare a processable file output.")
 
         mesh_inputs = [item for item in workflow.inputs if item.remix_type is RemixType.MESH_FILE_PATH]
-        if mesh_outputs and mesh_outputs[0].apply_behavior is OutputApplyBehavior.REPLACE:
-            if not mesh_inputs:
-                raise RuntimeError("Replace needs a mesh input. Add a mesh input or set the mesh output to Append.")
-            if any(isinstance(item.value, ConstantResolver) for item in mesh_inputs):
-                raise RuntimeError(
-                    "Replace needs a mesh input that reads stage references. "
-                    "Set the mesh input to Selected Mesh or All Meshes, or set the mesh output to Append."
-                )
-        if mesh_inputs:
-            self._validate_texture_getters(mesh_inputs[0].value, workflow)
 
         stage, project_path, edit_target_layer = self._get_submission_target()
-        context = get_context(self._context_name)
-        # A viewport selection is usually an instance (/RootNode/instances/inst_<hash>_N/...). RTX Remix only
-        # honors replacements authored on the prototype (/RootNode/meshes/mesh_<hash>/...), so every owner and
-        # material lookup starts from the prototype prim. Paths without a prototype stay as selected.
-        selected_paths = list(
-            dict.fromkeys(
-                self._prototype_path(stage, prim_path)
-                for prim_path in (
-                    prim_paths if prim_paths is not None else context.get_selection().get_selected_prim_paths()
-                )
-            )
+        stage_resolvers = tuple(
+            item.value for item in workflow.inputs if isinstance(item.value, StageExpandingResolver)
         )
+        selection_free = all(
+            isinstance(item.value, (ConstantResolver, LayerIdentifierResolver)) for item in workflow.inputs
+        )
+        selected_by_request = {}
+        if not stage_resolvers and not selection_free:
+            if prim_paths is None:
+                prim_paths = get_context(self._context_name).get_selection().get_selected_prim_paths()
+            if not prim_paths:
+                raise ComfyUIWorkflowError("Select at least one target prim for the workflow inputs.")
+            # Remix replacements belong on the prototype, but skips must use the caller's original paths.
+            selected_by_request = {path: self._prototype_path(stage, path) for path in dict.fromkeys(prim_paths)}
+        selected_paths = list(dict.fromkeys(selected_by_request.values()))
         endpoint = canonical_endpoint(self._settings.protocol.scheme, self._settings.host, self._settings.port)
         client_id = self._client_id
         job_timeout = self._settings.job_timeout
         # A mesh input that reads the stage resolves on the selected reference, so texture outputs also start from
         # mesh candidates. Their textures apply to the materials under each reference owner.
-        reads_meshes = bool(mesh_inputs) and not isinstance(mesh_inputs[0].value, ConstantResolver)
+        reads_meshes = any(not isinstance(item.value, ConstantResolver) for item in mesh_inputs)
 
         def build_graphs(report: Callable[[int, int | None, Any | None], None]) -> list[JobGraph]:
             candidates: list[_GraphCandidate] = []
@@ -1166,7 +1653,9 @@ class ComfyUICore:
                     for workflow_input in workflow.inputs
                     if workflow_input.remix_type is RemixType.MESH_FILE_PATH
                 )
-                mesh_candidates = self._get_mesh_candidates(stage, selected_paths, workflow, is_cancelled=is_cancelled)
+                mesh_candidates = self._get_mesh_candidates(
+                    stage, selected_paths, workflow, is_cancelled=is_cancelled, file_overrides=inherited_files
+                )
                 for candidate in mesh_candidates:
                     owner_paths = list(dict.fromkeys(owner.owner_prim_path for owner in candidate.owners))
                     input_prim_path = candidate.input_prim_path or (owner_paths[0] if owner_paths else None)
@@ -1176,18 +1665,19 @@ class ComfyUICore:
                         if candidate.source_path is not None
                         else {}
                     )
-                    candidates.append((None, prim, owner_paths, candidate.owners, overrides))
+                    origins = (
+                        tuple(owner_paths or ([input_prim_path] if input_prim_path else []))
+                        if stage_resolvers
+                        else candidate.origins
+                    )
+                    candidates.append(_GraphCandidate(None, prim, owner_paths, candidate.owners, overrides, origins))
                 if is_cancelled is not None and is_cancelled():
                     return []
-            elif all(
-                isinstance(workflow_input.value, (ConstantResolver, LayerIdentifierResolver))
-                for workflow_input in workflow.inputs
-            ):
-                # No input reads the stage, so there is no prim to apply on: one job, processed but not applied.
-                candidates.append((None, stage.GetPseudoRoot(), [], (), {}))
+            elif selection_free:
+                # With no prim-dependent input, there is no prim that can receive the result.
+                candidates.append(_GraphCandidate(None, stage.GetPseudoRoot(), []))
             else:
                 paths: Iterable[str] = selected_paths
-                stage_resolvers = self._get_stage_expanding_resolvers(workflow)
                 if stage_resolvers:
                     report(0, INDETERMINATE_PROGRESS_TOTAL, "Listing stage texture candidates...")
                     paths = self._stage_expansion_prim_paths(
@@ -1198,11 +1688,21 @@ class ComfyUICore:
                     )
                 if is_cancelled is not None and is_cancelled():
                     return []
-                candidates.extend(
-                    (material, material.GetPrim(), owner_paths, (), {})
-                    for material, owner_paths in self._get_material_candidates(paths)
+                for item in self._get_material_candidates(stage, paths):
+                    prim = item.material.GetPrim()
+                    origins = (str(prim.GetPath()),) if stage_resolvers else tuple(item.origins)
+                    candidates.append(_GraphCandidate(item.material, prim, list(item.owners), origins=origins))
+            if skipped_prims is not None and selected_paths:
+                used_paths = {path for candidate in candidates for path in candidate.origins}
+                reason = (
+                    "No model reference can supply the workflow inputs."
+                    if mesh_outputs or reads_meshes
+                    else "No material can supply the workflow inputs."
                 )
-            return self._create_job_graphs_for_candidates(
+                skipped_prims.extend(
+                    ComfyUISkippedPrim(path, reason) for path in selected_paths if path not in used_paths
+                )
+            graphs = self._create_job_graphs_for_candidates(
                 candidates,
                 workflow,
                 mesh_outputs[0] if mesh_outputs else None,
@@ -1213,9 +1713,14 @@ class ComfyUICore:
                 job_timeout,
                 stage=stage,
                 mesh_candidates=mesh_candidates,
+                file_overrides=inherited_files,
                 report=report,
                 is_cancelled=is_cancelled,
+                skipped_prims=skipped_prims,
             )
+            if inherited_files:
+                self._validate_request_file_bindings(graphs, inherited_files)
+            return graphs
 
         graphs = await run_worker_with_latest_progress(
             build_graphs,
@@ -1223,55 +1728,31 @@ class ComfyUICore:
             is_cancelled=is_cancelled,
             finish_worker_on_cancel=True,
         )
+        self._ensure_active()
         if is_cancelled is not None and is_cancelled():
             return []
-        if get_context(self._context_name).get_stage() is not stage:
-            raise RuntimeError("The project changed while ComfyUI jobs were being prepared. Try again.")
+        context = get_context(self._context_name)
+        if not context or context.get_stage() is not stage:
+            raise ComfyUIBusyError("The project changed while preparing ComfyUI jobs. Try again.")
+        if skipped_prims:
+            reasons_by_path: dict[str, dict[str, None]] = {}
+            for item in skipped_prims:
+                reasons_by_path.setdefault(item.prim_path, {})[item.reason] = None
+            paths_to_report = selected_by_request or {path: path for path in reasons_by_path}
+            skipped_prims[:] = [
+                ComfyUISkippedPrim(path, "; ".join(reasons_by_path[target_path]))
+                for path, target_path in paths_to_report.items()
+                if target_path in reasons_by_path
+            ]
         if not graphs:
-            raise RuntimeError("The selection does not contain any items that can create ComfyUI jobs")
-        return graphs
-
-    @staticmethod
-    def _validate_texture_getters(mesh_resolver: ValueResolver, workflow: Workflow) -> None:
-        """Require texture inputs to read the same scope as the mesh input.
-
-        Args:
-            mesh_resolver: Getter of the workflow mesh input.
-            workflow: Detached workflow whose texture inputs are checked.
-
-        Raises:
-            ResolverConfigurationError: If a texture input reads a different scope than the mesh input.
-        """
-        if isinstance(mesh_resolver, ConstantResolver):
-            allowed: type = ConstantResolver
-        elif isinstance(mesh_resolver, StageExpandingResolver):
-            allowed = AllStageTexturesResolver
-        else:
-            allowed = SelectedTextureResolver
-        if any(
-            workflow_input.remix_type is RemixType.TEXTURE_FILE_PATH and not isinstance(workflow_input.value, allowed)
-            for workflow_input in workflow.inputs
-        ):
-            raise ResolverConfigurationError(
-                f"The mesh input uses {mesh_resolver.label}, so every texture input must use {allowed.label}."
+            reasons = "; ".join(f"{item.prim_path}: {item.reason}" for item in (skipped_prims or ()))
+            message = (
+                "No stage candidates can create ComfyUI jobs."
+                if stage_resolvers
+                else ("The selection does not contain any items that can create ComfyUI jobs.")
             )
-
-    @staticmethod
-    def _get_stage_expanding_resolvers(workflow: Workflow) -> tuple[StageExpandingResolver, ...]:
-        """Return the workflow resolvers that expand across the whole stage.
-
-        Args:
-            workflow: Detached workflow snapshot inspected by the worker.
-
-        Returns:
-            Stage-expanding resolvers in workflow-input order.
-        """
-        return tuple(
-            workflow_input.value
-            for workflow_input in workflow.inputs
-            if workflow_input.remix_type is not RemixType.MESH_FILE_PATH
-            and isinstance(workflow_input.value, StageExpandingResolver)
-        )
+            raise ComfyUIWorkflowError(f"{message} {reasons}".rstrip())
+        return graphs
 
     @staticmethod
     def _stage_expansion_prim_paths(
@@ -1314,6 +1795,8 @@ class ComfyUICore:
         selected_paths: list[str],
         workflow: Workflow,
         is_cancelled: Callable[[], bool] | None = None,
+        *,
+        file_overrides: dict[str, str] | None = None,
     ) -> list[MeshCandidate]:
         """Build one candidate per unique selected model source and complete resolved input set.
 
@@ -1323,6 +1806,7 @@ class ComfyUICore:
             workflow: Detached workflow whose mesh input resolver selects candidate mode.
             is_cancelled: Optional callback returning whether the caller requested cancellation. A cancelled
                 call returns the candidates found so far. The caller discards them.
+            file_overrides: Inherited file values to resolve without accessing the files.
 
         Returns:
             URL-preserving candidates in first-seen composed order.
@@ -1330,6 +1814,7 @@ class ComfyUICore:
         Raises:
             ResolverConfigurationError: If the workflow declares several mesh inputs.
         """
+        file_overrides = file_overrides or {}
         mesh_inputs = tuple(
             workflow_input
             for workflow_input in workflow.inputs
@@ -1345,7 +1830,9 @@ class ComfyUICore:
                 # No input reads the stage, so there is no prim to apply on: one job, processed but not applied.
                 return [MeshCandidate(source_path=None, owners=())]
             seed_paths: Iterable[str] = selected_paths
-            stage_resolvers = self._get_stage_expanding_resolvers(workflow)
+            stage_resolvers = tuple(
+                item.value for item in workflow.inputs if isinstance(item.value, StageExpandingResolver)
+            )
             if stage_resolvers:
                 seed_paths = (
                     self._prototype_path(stage, prim_path)
@@ -1354,7 +1841,7 @@ class ComfyUICore:
                 )
             # Owners keyed by path, each with the first seed prim that introduced it. Inputs such as
             # Selected Texture resolve on that prim, not on the reference owner, which may have no material.
-            owners_by_path: dict[str, tuple[ReferenceTarget, str]] = {}
+            owners_by_path: dict[str, tuple[ReferenceTarget, dict[str, None]]] = {}
             for prim_path in dict.fromkeys(seed_paths):
                 if is_cancelled is not None and is_cancelled():
                     break
@@ -1367,19 +1854,24 @@ class ComfyUICore:
                     reference_owners_cache=reference_owners_cache,
                     layer_stack=layer_stack,
                 ):
-                    owners_by_path.setdefault(owner.owner_prim_path, (owner, prim_path))
+                    _, origins = owners_by_path.setdefault(owner.owner_prim_path, (owner, {}))
+                    origins[prim_path] = None
             owners_by_inputs: dict[tuple, dict[ReferenceTarget, str]] = {}
             inputs_by_key = {}
-            for owner, prim_path in owners_by_path.values():
+            origins_by_inputs: dict[tuple, dict[str, None]] = {}
+            for owner, origins in owners_by_path.values():
+                prim_path = next(iter(origins))
                 resolved, bindings, skip_reason, _excluded = self._resolve_workflow_inputs(
-                    workflow, stage.GetPrimAtPath(prim_path)
+                    workflow, stage.GetPrimAtPath(prim_path), overrides=file_overrides
                 )
                 input_key = (
                     json.dumps(resolved, sort_keys=True, default=str),
                     tuple((binding.port_id, binding.source) for binding in bindings),
                     skip_reason,
+                    _excluded,
                 )
                 owners_by_inputs.setdefault(input_key, {})[owner] = prim_path
+                origins_by_inputs.setdefault(input_key, {}).update(origins)
                 inputs_by_key.setdefault(input_key, (resolved, bindings, skip_reason, _excluded))
             return [
                 MeshCandidate(
@@ -1387,28 +1879,45 @@ class ComfyUICore:
                     owners=tuple(group),
                     input_prim_path=next(iter(group.values())),
                     resolved_inputs=inputs_by_key[input_key],
+                    origins=tuple(origins_by_inputs[input_key]),
                 )
                 for input_key, group in owners_by_inputs.items()
             ]
 
         resolver = mesh_inputs[0].value
         if isinstance(resolver, ConstantResolver):
-            value = resolver(stage.GetPseudoRoot())
+            value = file_overrides.get(mesh_inputs[0].port_id)
+            if value is None:
+                value = resolver(stage.GetPseudoRoot())
             if not isinstance(value, (str, pathlib.Path)):
                 raise ResolverConfigurationError("Select a valid model file for the workflow mesh input.")
             source = _to_file_source_url(value)
             if all(isinstance(item.value, (ConstantResolver, LayerIdentifierResolver)) for item in workflow.inputs):
                 return [MeshCandidate(source_path=source, owners=())]
+            stage_resolvers = tuple(
+                item.value for item in workflow.inputs if isinstance(item.value, StageExpandingResolver)
+            )
+            seed_paths = (
+                self._stage_expansion_prim_paths(stage, stage_resolvers, is_cancelled=is_cancelled)
+                if stage_resolvers
+                else selected_paths
+            )
             return [
-                MeshCandidate(source_path=source, owners=(), input_prim_path=prim_path) for prim_path in selected_paths
+                MeshCandidate(source_path=source, owners=(), input_prim_path=prim_path, origins=(prim_path,))
+                for prim_path in seed_paths
             ]
         if not isinstance(resolver, SelectedMeshResolver):
             raise ResolverConfigurationError("Select a mesh getter for the workflow mesh input.")
-        if isinstance(resolver, StageExpandingResolver):
+        stage_resolvers = (
+            (resolver,)
+            if isinstance(resolver, StageExpandingResolver)
+            else tuple(item.value for item in workflow.inputs if isinstance(item.value, StageExpandingResolver))
+        )
+        if stage_resolvers:
             selected_paths = list(
                 dict.fromkeys(
                     self._prototype_path(stage, prim_path)
-                    for prim_path in self._stage_expansion_prim_paths(stage, (resolver,), is_cancelled=is_cancelled)
+                    for prim_path in self._stage_expansion_prim_paths(stage, stage_resolvers, is_cancelled=is_cancelled)
                 )
             )
 
@@ -1419,6 +1928,7 @@ class ComfyUICore:
         input_keys: dict[tuple[str, str], tuple] = {}
         inputs_by_request = {}
         owners_by_request: dict[tuple[str, tuple], dict[ReferenceTarget, str]] = {}
+        origins_by_request: dict[tuple[str, tuple], dict[str, None]] = {}
         for prim_path in selected_paths:
             if is_cancelled is not None and is_cancelled():
                 break
@@ -1436,12 +1946,15 @@ class ComfyUICore:
                 request_key = (prim_path, source)
                 if request_key not in input_keys:
                     resolved, bindings, skip_reason, _excluded = self._resolve_workflow_inputs(
-                        workflow, stage.GetPrimAtPath(prim_path), overrides=dict.fromkeys(mesh_input_ids, source)
+                        workflow,
+                        stage.GetPrimAtPath(prim_path),
+                        overrides=file_overrides | dict.fromkeys(mesh_input_ids, source),
                     )
                     input_keys[request_key] = (
                         json.dumps(resolved, sort_keys=True, default=str),
                         tuple((binding.port_id, binding.source) for binding in bindings),
                         skip_reason,
+                        _excluded,
                     )
                     inputs_by_request[request_key] = (resolved, bindings, skip_reason, _excluded)
                 owner = ReferenceTarget(
@@ -1449,13 +1962,16 @@ class ComfyUICore:
                     source_reference=reference,
                     source_layer_identifier=str(layer.identifier),
                 )
-                owners_by_request.setdefault((source, input_keys[request_key]), {}).setdefault(owner, prim_path)
+                candidate_key = (source, input_keys[request_key])
+                owners_by_request.setdefault(candidate_key, {}).setdefault(owner, prim_path)
+                origins_by_request.setdefault(candidate_key, {})[prim_path] = None
         return [
             MeshCandidate(
                 source_path=source,
                 owners=tuple(owners),
                 input_prim_path=next(iter(owners.values())),
                 resolved_inputs=inputs_by_request[(next(iter(owners.values())), source)],
+                origins=tuple(origins_by_request[(source, _inputs)]),
             )
             for (source, _inputs), owners in owners_by_request.items()
         ]
@@ -1711,71 +2227,36 @@ class ComfyUICore:
                 )
         return resolved, tuple(bindings), None, False
 
-    def _get_material_candidates(
-        self,
-        prim_paths: Iterable[str],
-    ) -> list[tuple[UsdShade.Material, list[str]]]:
-        """Return unique selected materials and every mesh path that owns each material.
-
-        Args:
-            prim_paths: Selected prim paths to inspect for bound materials.
-
-        Returns:
-            Unique materials paired with their selected owning mesh paths.
-        """
-        paths = list(dict.fromkeys(prim_paths))
-        material_by_path: dict[str, UsdShade.Material] = {}
-        for material in get_materials_from_prim_paths(paths, self._context_name):
-            if not material:
-                continue
-            material_prim = material.GetPrim()
-            if not material_prim.IsValid():
-                continue
-            material_by_path.setdefault(str(material_prim.GetPath()), material)
-
-        owners_by_material = self._get_material_owner_paths(paths, set(material_by_path))
-        return [
-            (material, owners_by_material.get(material_path, []))
-            for material_path, material in material_by_path.items()
-        ]
-
-    def _get_material_owner_paths(
-        self,
-        prim_paths: list[str],
-        material_paths: set[str],
-    ) -> dict[str, list[str]]:
-        """Map candidate materials to the selected mesh paths that use them.
-
-        Args:
-            prim_paths: Selected prim roots to traverse.
-            material_paths: Candidate material paths to include.
-
-        Returns:
-            Candidate material paths mapped to unique owning mesh paths.
-        """
-        stage = get_context(self._context_name).get_stage()
-        if stage is None:
-            return {}
-
-        owners: dict[str, dict[str, None]] = {material_path: {} for material_path in material_paths}
+    @staticmethod
+    def _get_material_candidates(stage: Usd.Stage, prim_paths: Iterable[str]) -> list[_MaterialCandidate]:
+        """Group materials by identity while retaining every selection and distinct mesh owner."""
+        candidates = {}
         predicate = Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)
         for prim_path in dict.fromkeys(prim_paths):
             prim = stage.GetPrimAtPath(prim_path)
             if not prim.IsValid():
                 continue
-            for candidate in Usd.PrimRange(prim, predicate):
-                if not (candidate.IsA(UsdGeom.Mesh) or candidate.IsA(UsdGeom.Subset)):
+            if prim.IsA(UsdShade.Material) or prim.IsA(UsdShade.Shader):
+                material = UsdShade.Material(prim if prim.IsA(UsdShade.Material) else prim.GetParent())
+                if material:
+                    path = str(material.GetPrim().GetPath())
+                    candidates.setdefault(path, _MaterialCandidate(material)).origins[prim_path] = None
+                continue
+            for child in Usd.PrimRange(prim, predicate):
+                is_subset = child.IsA(UsdGeom.Subset)
+                if not (is_subset or child.IsA(UsdGeom.Mesh)):
                     continue
-                material = get_bound_material(candidate)
+                material = get_bound_material(child)
                 if not material:
                     continue
-                material_path = str(material.GetPrim().GetPath())
-                if material_path not in owners:
-                    continue
-                owner = candidate.GetParent() if candidate.IsA(UsdGeom.Subset) else candidate
-                owner_path = str(owner.GetPath())
-                owners[material_path].setdefault(owner_path, None)
-        return {material_path: list(owner_paths) for material_path, owner_paths in owners.items()}
+                path = str(material.GetPrim().GetPath())
+                candidate = candidates.get(path)
+                if candidate is None:
+                    candidate = candidates[path] = _MaterialCandidate(material)
+                owner = child.GetParent() if is_subset else child
+                candidate.owners[str(owner.GetPath())] = None
+                candidate.origins[prim_path] = None
+        return list(candidates.values())
 
     @staticmethod
     def _get_surface_shader_paths(material: UsdShade.Material) -> list[str]:
@@ -1820,7 +2301,7 @@ class ComfyUICore:
         Raises:
             ValueError: If a Replace output is duplicated, unsupported, or does not resolve uniquely.
         """
-        replacements_core = TextureReplacementsCore(self._context_name)
+        replacements_core = MaterialReplacementsCore(self._context_name)
         targets: dict[tuple[str, str], None] = {}
         for material in materials:
             shader_paths = self._get_surface_shader_paths(material)
@@ -1868,15 +2349,15 @@ class ComfyUICore:
         *,
         stage: Usd.Stage,
         mesh_candidates: list[MeshCandidate] | None = None,
+        file_overrides: dict[str, str] | None = None,
         report: Callable[[int, int | None, Any | None], None] | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        skipped_prims: list[ComfyUISkippedPrim] | None = None,
     ) -> list[JobGraph]:
         """Create one graph per candidate: generation, texture processing, and the asset branch for a mesh output.
 
         Args:
-            candidates: Material, input prim, owner prim paths, reference owners, and exact input overrides per
-                candidate. A material marks a stage-backed texture candidate. Reference owners mark a stage-backed
-                asset candidate. Otherwise the graph is processing-only.
+            candidates: Prim inputs, their Apply targets, and their originating paths.
             workflow: Detached workflow snapshot resolved into every graph.
             mesh_output: Sole mesh output that owns Apply Behavior, or None for a texture workflow.
             project_path: Root-layer identifier captured before resolution.
@@ -1886,26 +2367,35 @@ class ComfyUICore:
             job_timeout: Job timeout in seconds captured before worker execution.
             stage: Live stage used for target capture and publication paths.
             mesh_candidates: Mesh candidates with input results from candidate discovery, in the same order.
+            file_overrides: Inherited file values to resolve without accessing the files.
             report: Optional worker-thread progress callback.
             is_cancelled: Optional callback returning whether preparation was cancelled.
+            skipped_prims: Optional collection for excluded prim paths and their reasons.
 
         Returns:
             One graph per accepted candidate.
         """
         total = len(candidates)
         graphs: list[JobGraph] = []
+        file_overrides = file_overrides or {}
         reference_indices = {}
-        for index, (material, prim, owner_paths, owners, overrides) in enumerate(candidates):
+        for index, candidate in enumerate(candidates):
             if is_cancelled is not None and is_cancelled():
                 break
             if report is not None:
                 report(index, total, f"Preparing job {index + 1} of {total}...")
+            material, prim, owners = candidate.material, candidate.prim, candidate.owners
             stage_backed = material is not None or bool(owners)
             inputs = mesh_candidates[index].resolved_inputs if mesh_candidates else None
             if inputs is None:
-                inputs = self._resolve_workflow_inputs(workflow, prim, overrides=overrides)
+                inputs = self._resolve_workflow_inputs(workflow, prim, overrides=file_overrides | candidate.overrides)
             resolved, input_bindings, skip_reason, exclude_candidate = inputs
             if exclude_candidate:
+                if skipped_prims is not None:
+                    skipped_prims.extend(
+                        ComfyUISkippedPrim(path, skip_reason or "The workflow resolver excludes this prim.")
+                        for path in candidate.origins
+                    )
                 continue
             prompt = deepcopy(workflow.api)
             for port_id, value in resolved.items():
@@ -1916,7 +2406,7 @@ class ComfyUICore:
                 materials = (
                     [material]
                     if material is not None
-                    else [item for item, _ in self._get_material_candidates(owner_paths)]
+                    else [item.material for item in self._get_material_candidates(stage, candidate.owner_paths)]
                 )
                 if mesh_output is not None and mesh_output.apply_behavior is OutputApplyBehavior.REPLACE:
                     # Replace composes the generated model, which carries its own processed textures, in place
@@ -1932,11 +2422,13 @@ class ComfyUICore:
                     texture_targets = self._capture_texture_targets(materials, workflow)
                 except ValueError as error:
                     skip_reason = str(error)
+            if skipped_prims is not None and skip_reason is not None:
+                skipped_prims.extend(ComfyUISkippedPrim(path, skip_reason) for path in candidate.origins)
 
             generation_job = (ComfyUIAssetJob if mesh_output is not None else ComfyUIJob)(
                 name="ComfyUI generation",
                 context_name=self._context_name,
-                prim_paths=owner_paths,
+                prim_paths=candidate.owner_paths,
                 material_path=str(prim.GetPath()) if material is not None else "",
                 scheme=endpoint[0],
                 host=endpoint[1],
@@ -2080,7 +2572,7 @@ class ComfyUICore:
             RuntimeError: If another preparation or submission owns the core.
         """
         if self._active_operation is not None:
-            raise RuntimeError(f"ComfyUI {self._active_operation.value} is already in progress")
+            raise ComfyUIBusyError(f"ComfyUI {self._active_operation.value} is already in progress")
         self._active_operation = operation
 
     def _finish_operation(self) -> None:
@@ -2094,4 +2586,4 @@ class ComfyUICore:
             RuntimeError: If this runtime has been destroyed.
         """
         if self._destroyed:
-            raise RuntimeError("ComfyUI core instance has been destroyed")
+            raise ComfyUICoreDestroyedError("The ComfyUI core shut down. Restart the Toolkit service and try again.")

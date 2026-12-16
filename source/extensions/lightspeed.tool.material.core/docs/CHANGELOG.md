@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.1.6]
+### Fixed
+- `remove_material_override()` clears the prim's material binding and deletes only the binding's targets that are child materials of the prim, the overrides the panel creates, instead of the material the prim renders with. A child material that another prim still binds is kept.
+
 ## [1.1.5]
 ### Changed
 - Updated extension metadata for Kit SDK 110 compatibility.

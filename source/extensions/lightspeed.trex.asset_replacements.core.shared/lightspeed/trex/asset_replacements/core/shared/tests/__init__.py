@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+from .e2e.test_lights import TestLightsCore
 from .e2e.test_transfer_specs import TestAssetReplacementsTransferSpecsE2E
 from .unit.test_core import TestAssetReplacementsCore
 from .unit.test_skeleton import TestSkeleton
@@ -26,5 +27,6 @@ __all__ = [
     "TestAssetReplacementsTransferCommands",
     "TestAssetReplacementsTransferSpecsE2E",
     "TestAssetReplacementsValidators",
+    "TestLightsCore",
     "TestSkeleton",
 ]

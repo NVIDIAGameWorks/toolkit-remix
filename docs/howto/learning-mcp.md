@@ -116,6 +116,49 @@ claude mcp add --transport http remix http://127.0.0.1:18014/mcp/
 
 `claude mcp list` then shows `remix` as connected while the Toolkit is running.
 
+By default, the server runs in **code mode**. The agent uses `search` and `get_schema` to find actions and `execute`
+to run a short Python script that calls them. The script runs in a sandbox that can only reach the Toolkit through
+those actions. One script can do several actions at once, and a single Undo reverts them all. A script that fails
+saves none of its changes and has them reverted unless its error says otherwise. The agent opens or closes a project
+in a script of its own because these actions clear the undo history. To turn code mode off and list every action as
+its own tool, set `/exts/lightspeed.trex.mcp.core/sandboxed_code_mode` to `false`.
+
+Call `remix_undo_stage`, `remix_redo_stage`, `remix_apply_job`, and `remix_get_job` directly, not from an `execute`
+script. A direct `remix_get_job` call can wait for a job update without holding the script's undo group open.
+
+The agent takes back and puts back changes with the `remix_undo_stage` and `remix_redo_stage` tools, which work on the
+same undo history as the Toolkit's Undo and Redo, so the newest step can be one you took. While the agent's script
+runs, the Toolkit's Undo and Redo show a notification instead of acting, and work again once it finishes.
+
+In the headless Toolkit, every change the agent makes is saved to the project as soon as it succeeds, so the game shows
+it. In the windowed Toolkit, the agent saves with `remix_save_layer`, or you save as usual, and it opens or closes a
+project that has unsaved changes only once you save it with **File > Save**, or when you choose to discard the
+changes. Saving layers one by one is not enough, as with the Toolkit's own **Save Project?** prompt, which also counts
+changes the Toolkit makes when a project opens.
+
+The agent can move, turn and resize objects, with the same rules as the viewport. It moves a prim inside an instance
+or one of the game's lights, not an instance root or a captured mesh. To move, turn or resize a whole captured object,
+the agent first imports the captured model's file, replaces the model with that copy and tells you. The copy keeps the
+captured material, so edits to that game material, and categories or tags on the captured mesh, no longer apply to it;
+undoing the change and then one more Undo restores the captured model. Turning or resizing the copy pivots on the
+model's origin, which can be far from the object; an animated capture loses its animation; a capture under the game's
+visual-correction transform can shift; and lights under the model stay where they were. A move changes the model, so
+every instance of that model changes too. A new light starts at the origin of its parent, and the agent can then move
+it like any prim.
+The edit target must be the mod layer or one of its sublayers.
+
+In the windowed Toolkit, a project the agent opens is shown in the viewport: when the current tab has none, such as the
+**Home** page, the Toolkit switches to the **Modding** tab, as for a project you open yourself. The agent can also show
+you an object: asked to focus on it, it frames it in the viewport as **Focus in Viewport** does, switching to the
+**Modding** tab first in the same way. On the **Modding** tab, with the **Logic Graph** tab in front of the viewport,
+the object is framed behind it: click the **Viewport** tab to see it. Framing moves only the viewport camera and, like
+pressing **F**, is a step that Undo takes back. The headless Toolkit has no viewport, so the agent says it cannot frame
+there.
+
+To get a starter prompt with the endpoint of this Toolkit, select **Add-Ons > Agentic Remix** in the Toolkit menu bar.
+Then click **Copy Prompt** and paste the prompt into your agent. The prompt shows `<MCP server URL>` until the MCP
+server is ready.
+
 ***
 
 ## Modding skill
@@ -137,6 +180,12 @@ are in `skills/rtx-remix-modding/SKILL.md`.
 
 [Connect the agent to MCP](#connecting-ai-agents-to-mcp) separately; loading the skill does not
 establish a connection to the Toolkit.
+
+The Toolkit also bundles the `rtx-remix-modding-runtime` skill, in `skills/rtx-remix-modding-runtime/SKILL.md`. It
+handles requests about what the player is looking at in the running game: it finds the object under the crosshair, or
+one named by where it is on screen, as prims of the open project, so the Toolkit can select, tag or edit it. The game
+must run with `rtx.visibleSetDump.enable = True` in its `rtx.conf`, and the open project's capture must cover the area
+the player is in.
 
 ***
 
@@ -185,7 +234,8 @@ The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is the re
 5) Turn on the new server's Connect toggle. Once connected, the card reports the negotiated protocol
    revision.
 6) Use the Tools tab to explore and invoke Toolkit operations, and the Messages pane to inspect the
-   request and response traffic
+   request and response traffic. In code mode, run Toolkit actions from the `execute` tool, for example
+   `return await call_tool("remix_get_layer_types", {})`.
 
 ***
 <sub> Need to leave feedback about the RTX Remix Documentation?  [Click here](https://github.com/NVIDIAGameWorks/rtx-remix/issues/new?assignees=nvdamien&labels=documentation%2Cfeedback%2Ctriage&projects=&template=documentation_feedback.yml&title=%5BDocumentation+feedback%5D%3A+) </sub>

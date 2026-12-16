@@ -22,6 +22,7 @@ from unittest import mock
 import omni.kit.app
 import omni.kit.test
 import omni.usd
+from lightspeed.trex.stage.core.shared import Setup
 from omni.flux.job_queue.core.enums import ApplyDisposition
 
 from ...jobs import apply_stage_watcher
@@ -45,14 +46,16 @@ class TestApplyStageWatcherE2E(omni.kit.test.AsyncTestCase):
         self._executor = mock.MagicMock()
 
     async def tearDown(self) -> None:
-        """Stop watching and remove the context."""
+        """Stop watching and remove the context. Allow watching again, as the running extension does."""
         apply_stage_watcher.get_apply_stage_watcher().destroy()
+        apply_stage_watcher.get_apply_stage_watcher().enable()
         if self._context.get_stage() is not None:
             await self._context.close_stage_async()
         omni.usd.destroy_context(_CONTEXT_NAME)
 
     async def test_opening_the_project_retries_pending_apply_and_closing_it_refreshes_availability(self) -> None:
-        """A checked target's context reconciles pending jobs on open and refreshes Apply availability on close."""
+        """A checked target's context reconciles pending jobs on open and refreshes Apply availability on close. An undo
+        history hold refreshes Apply availability when it starts, and retries pending jobs when it ends."""
         target = AssetReplaceApplyTarget(_CONTEXT_NAME, "C:/project/project.usda", "C:/project/project.usda", ())
         with (
             mock.patch.object(apply_stage_watcher, "get_job_queue", return_value=self._queue),
@@ -74,3 +77,32 @@ class TestApplyStageWatcherE2E(omni.kit.test.AsyncTestCase):
             await omni.kit.app.get_app().next_update_async()
             self.assertEqual(self._queue.notify_schedule_conditions_changed.call_count, 2)
             self._executor.request_reconcile.assert_called_once_with("pending")
+
+            # 4. Starting an undo history hold refreshes Apply availability, so Apply shows as blocked, and retries nothing.
+            with Setup.holding_undo_history():
+                self.assertEqual(self._queue.notify_schedule_conditions_changed.call_count, 3)
+                self._executor.request_reconcile.assert_called_once_with("pending")
+
+            # 5. Ending it refreshes Apply availability again and retries the pending job.
+            self.assertEqual(self._queue.notify_schedule_conditions_changed.call_count, 4)
+            self.assertEqual(self._executor.request_reconcile.call_args_list, [mock.call("pending")] * 2)
+
+    async def test_checking_a_target_after_shutdown_does_not_watch_again(self) -> None:
+        """An Apply request that drains during shutdown can still check its target, but adds no subscription."""
+        target = AssetReplaceApplyTarget(_CONTEXT_NAME, "C:/project/project.usda", "C:/project/project.usda", ())
+        apply_stage_watcher.get_apply_stage_watcher().destroy()
+        with (
+            mock.patch.object(apply_stage_watcher, "get_job_queue", return_value=self._queue),
+            mock.patch.object(apply_stage_watcher.handlers, "get_apply_executor", return_value=self._executor),
+        ):
+            self.assertEqual(
+                get_block_reason(target), "Open the project used to create this job before applying its outputs."
+            )
+
+            # Neither a project open nor an undo history hold reaches the stopped watcher.
+            await self._context.new_stage_async()
+            await omni.kit.app.get_app().next_update_async()
+            with Setup.holding_undo_history():
+                pass
+        self._queue.notify_schedule_conditions_changed.assert_not_called()
+        self._executor.request_reconcile.assert_not_called()

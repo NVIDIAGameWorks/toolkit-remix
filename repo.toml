@@ -695,6 +695,7 @@ autodoc.mock_imports = [
     "fastapi",
     "fastmcp",
     "pydantic",
+    "pydantic_monty",
     "pygit2",
     "pyperclip",
     "sqlalchemy", # the docs build environment resolves an older SQLAlchemy from omni.services.pip_archive

@@ -414,6 +414,129 @@ class TestVersioning(AsyncTestCase):
         self.assertNotIn("deprecated", operations["post"])
         self.assertEqual(list(operations["post"]["responses"]["200"]["content"]), [_V1])
 
+    async def test_replaces_makes_endpoints_with_other_operation_ids_and_prefixes_older_versions(self) -> None:
+        """Two endpoints under one prefix become version 1.0 of one endpoint under another prefix."""
+        # Arrange
+        app = FastAPI()
+        legacy = APIRouter()
+
+        @legacy.post("/queue/model", operation_id="queue_model")
+        async def queue_model() -> dict[str, str]:
+            return {"queued": "model"}
+
+        @legacy.post("/queue/texture", operation_id="queue_texture")
+        async def queue_texture() -> dict[str, str]:
+            return {"queued": "texture"}
+
+        @legacy.post("/queue/material", operation_id="queue_material")
+        async def queue_material() -> dict[str, str]:
+            return {"queued": "material"}
+
+        @legacy.get("/queue/model", operation_id="read_model_queue")
+        async def read_model_queue() -> dict[str, str]:
+            return {"read": "model"}
+
+        current = APIRouter()
+
+        @current.post("/import", operation_id="import_files")
+        @current.set_api_version((2, 0), replaces=("queue_model", "queue_texture"))
+        async def import_files(body: _CurrentBody) -> _CurrentBody:
+            return body
+
+        app.include_router(legacy, prefix="/legacy")
+        app.include_router(current, prefix="/assets")
+        init_versioning(app, _VENDOR)
+        client = TestClient(app)
+        client.headers.pop("accept", None)
+        self.addCleanup(client.close)
+
+        for method, path, headers, json, status, body, deprecation in (
+            ("POST", "/legacy/queue/model", {}, None, 200, {"queued": "model"}, "true"),
+            ("POST", "/legacy/queue/texture", {}, None, 200, {"queued": "texture"}, "true"),
+            ("GET", "/legacy/queue/model", {}, None, 200, {"read": "model"}, None),
+            ("POST", "/assets/import", {}, {"current": 2}, 200, {"current": 2}, None),
+            (
+                "POST",
+                "/legacy/queue/texture",
+                {"Accept": _V2},
+                None,
+                406,
+                {"detail": "Version 2.0 of this endpoint uses the path /assets/import"},
+                None,
+            ),
+            (
+                "POST",
+                "/assets/import",
+                {"Accept": _V1},
+                None,
+                406,
+                {"detail": "Version 1.0 of this endpoint uses the paths /legacy/queue/model, /legacy/queue/texture"},
+                None,
+            ),
+        ):
+            with self.subTest(method=method, path=path, headers=headers):
+                # Act
+                response = client.request(method, path, headers=headers, json=json)
+
+                # Assert
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), body)
+                self.assertEqual(response.headers.get("deprecation"), deprecation)
+
+        schema = app.openapi()
+        latest = schema["paths"]["/assets/import"]["post"]
+        self.assertEqual(latest["operationId"], "import_files")
+        self.assertNotIn("deprecated", latest)
+        for path, operation_id in (("/legacy/queue/model", "queue_model"), ("/legacy/queue/texture", "queue_texture")):
+            older = schema["paths"][path]["post"]
+            self.assertEqual(older["operationId"], f"{operation_id}_v1_0")
+            self.assertTrue(older["deprecated"])
+            self.assertIn(
+                "**Deprecated:** version 2.0 of this endpoint uses `POST /assets/import`.", older["description"]
+            )
+        self.assertNotIn("deprecated", schema["paths"]["/legacy/queue/model"]["get"])
+        unlisted = schema["paths"]["/legacy/queue/material"]["post"]
+        self.assertEqual(unlisted["operationId"], "queue_material")
+        self.assertNotIn("deprecated", unlisted)
+
+    async def test_replaces_follows_a_chain_of_replacements_to_the_latest_version(self) -> None:
+        # Arrange
+        app = FastAPI()
+        router = APIRouter()
+
+        @router.get("/first", operation_id="read_first")
+        async def read_first() -> dict[str, str]:
+            return {"version": "1.0"}
+
+        @router.get("/second", operation_id="read_second")
+        @router.set_api_version((2, 0), replaces=["read_first"])
+        async def read_second() -> dict[str, str]:
+            return {"version": "2.0"}
+
+        @router.get("/third", operation_id="read_third")
+        @router.set_api_version((3, 0), replaces=["read_second"])
+        async def read_third() -> dict[str, str]:
+            return {"version": "3.0"}
+
+        app.include_router(router)
+        init_versioning(app, _VENDOR)
+        client = TestClient(app)
+        client.headers.pop("accept", None)
+        self.addCleanup(client.close)
+
+        # Act
+        moved = client.get("/first", headers={"Accept": _V3})
+        schema = app.openapi()
+
+        # Assert
+        self.assertEqual(moved.status_code, 406)
+        self.assertEqual(moved.json(), {"detail": "Version 3.0 of this endpoint uses the path /third"})
+        for path in ("/first", "/second"):
+            older = schema["paths"][path]["get"]
+            self.assertTrue(older["deprecated"])
+            self.assertIn("version 3.0 of this endpoint uses `GET /third`.", older["description"])
+        self.assertNotIn("deprecated", schema["paths"]["/third"]["get"])
+
     async def test_add_api_route_keeps_bound_method_version_at_registration(self) -> None:
         # Arrange
         class Endpoint:
@@ -479,6 +602,12 @@ class TestVersioning(AsyncTestCase):
             # Act and assert
             with self.subTest(version=invalid_version), self.assertRaises(ValueError):
                 APIRouter.set_api_version(invalid_version)
+
+    async def test_set_api_version_rejects_replaces_that_are_not_operation_ids(self) -> None:
+        for replaces in ("read_item", ("",), (1,), 42):
+            # Act and assert
+            with self.subTest(replaces=replaces), self.assertRaises(ValueError):
+                APIRouter.set_api_version((2, 0), replaces=replaces)
 
     async def test_mcp_tool_uses_latest_schema_and_route(self) -> None:
         # Arrange

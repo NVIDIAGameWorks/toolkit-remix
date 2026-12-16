@@ -32,7 +32,7 @@ from omni.flux.job_queue.core.apply_executor import ApplyExecutor
 from omni.flux.job_queue.core.apply_handler_base import ApplyHandler
 from omni.flux.job_queue.core.apply_handler_registry import ApplyHandlerRegistry
 from omni.flux.job_queue.core.enums import ApplyDisposition, ApplyOperation, ApplyPolicy, JobState
-from omni.flux.job_queue.core.errors import ApplyExecutionError, QueueSubmissionError
+from omni.flux.job_queue.core.errors import ApplyConflictError, ApplyExecutionError, QueueSubmissionError
 from omni.flux.job_queue.core.interface import QueueInterface
 from omni.flux.job_queue.core.job import (
     ApplyBinding,
@@ -89,6 +89,7 @@ class _ApplyHandler(ApplyHandler[int, _Target, _Receipt]):
     target_values: ClassVar[dict[str, int]] = {}
     before_mutation: ClassVar[Callable[[_Receipt], None] | None] = None
     block_reason: ClassVar[str | None] = None
+    conflict: ClassVar[str | None] = None
 
     def get_apply_block_reason(self, target: _Target, operation: ApplyOperation) -> str | None:
         """Return the configured environmental prerequisite failure.
@@ -136,6 +137,10 @@ class _ApplyHandler(ApplyHandler[int, _Target, _Receipt]):
                 self.applied.set()
             if self.release is not None:
                 await self.release.wait()
+            if self.conflict is not None:
+                # Model a stage hold that starts after the claim: the block reason now refuses too.
+                type(self).block_reason = self.conflict
+                raise ApplyConflictError(self.conflict)
             if self.fail:
                 raise ValueError("apply failed")
             if self.cancel:
@@ -313,6 +318,7 @@ class TestApplyRuntime(omni.kit.test.AsyncTestCase):
         _ApplyHandler.target_values = {"asset": 100}
         _ApplyHandler.before_mutation = None
         _ApplyHandler.block_reason = None
+        _ApplyHandler.conflict = None
         _ApplyHandler.apply_policy = ApplyPolicy.ALWAYS_MANUAL
         global _fail_receipt_encoding
         _fail_receipt_encoding = False
@@ -1146,7 +1152,7 @@ class TestApplyRuntime(omni.kit.test.AsyncTestCase):
             async def _paused_failing_get_binding(_job_id, _handler_id):
                 reached_binding.set()
                 await release_binding.wait()
-                raise RuntimeError("the handler is unavailable")
+                raise ApplyConflictError("the handler is unavailable")
 
             # Act
             with mock.patch.object(executor, "_get_handler_binding", _paused_failing_get_binding):
@@ -1157,9 +1163,113 @@ class TestApplyRuntime(omni.kit.test.AsyncTestCase):
                 release_binding.set()
 
                 # Assert
-                with self.assertRaises(RuntimeError) as raised:
+                with self.assertRaises(ApplyConflictError) as raised:
                     await apply_task
             self.assertEqual(str(raised.exception), "the handler is unavailable")
+
+    async def test_conflict_after_the_claim_keeps_the_job_pending_for_a_later_reconcile(self):
+        """A handler conflict after the claim changes nothing, so automatic Apply runs at the next reconcile."""
+        # Arrange
+        async with self._temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            registry = ApplyHandlerRegistry()
+            self.registry = registry
+            registry.register_plugins([_ApplyHandler])
+            executor = ApplyExecutor(interface, registry)
+            self.executor = executor
+            job = self._complete(interface, value=5)
+            _ApplyHandler.apply_policy = ApplyPolicy.ALWAYS_AUTOMATIC
+            _ApplyHandler.conflict = "An edit holds the stage."
+
+            # Act
+            with self.assertRaises(ApplyConflictError):
+                await executor.reconcile(job.job_id)
+            await executor.wait_idle()
+            held = interface.get_job_snapshot(job.job_id)
+            held_receipt = interface.get_apply_receipt(job.job_id)
+            _ApplyHandler.conflict = None
+            _ApplyHandler.block_reason = None
+            await executor.reconcile(job.job_id)
+
+            # Assert
+            self.assertIs(held.apply_disposition, ApplyDisposition.PENDING)
+            self.assertIs(held.apply_operation, ApplyOperation.IDLE)
+            self.assertIsNone(held.apply_reason)
+            self.assertIsNone(held_receipt)
+            snapshot = interface.get_job_snapshot(job.job_id)
+            self.assertIs(snapshot.apply_disposition, ApplyDisposition.APPLIED)
+            self.assertEqual(_ApplyHandler.target_values["asset"], 5)
+
+    async def test_reconcile_requested_while_an_explicit_apply_conflict_rolls_back_runs_after_it(self):
+        """A reconcile asked for while an explicit Apply releases its conflict runs next, so automatic Apply follows."""
+        # Arrange
+        async with self._temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            registry = ApplyHandlerRegistry()
+            self.registry = registry
+            registry.register_plugins([_ApplyHandler])
+            executor = ApplyExecutor(interface, registry)
+            self.executor = executor
+            job = self._complete(interface, value=6)
+            _ApplyHandler.apply_policy = ApplyPolicy.ALWAYS_AUTOMATIC
+            _ApplyHandler.conflict = "An edit holds the stage."
+            release_conflict = executor._release_conflict
+
+            async def _edit_ends_during_rollback(*args):
+                released = await release_conflict(*args)
+                _ApplyHandler.conflict = None
+                _ApplyHandler.block_reason = None
+                executor.request_reconcile(job.job_id)
+                await asyncio.sleep(0)
+                return released
+
+            # Act
+            with mock.patch.object(executor, "_release_conflict", _edit_ends_during_rollback):
+                with self.assertRaises(ApplyConflictError):
+                    await executor.apply(job.job_id)
+                await executor.wait_idle()
+
+            # Assert
+            snapshot = interface.get_job_snapshot(job.job_id)
+            self.assertIs(snapshot.apply_disposition, ApplyDisposition.APPLIED)
+            self.assertEqual(_ApplyHandler.target_values["asset"], 6)
+
+    async def test_failed_revert_allows_an_immediate_retry(self):
+        """A failed Revert queues no reconcile, so a retry right after it is not refused as a second request."""
+        # Arrange
+        async with self._temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            registry = ApplyHandlerRegistry()
+            self.registry = registry
+            registry.register_plugins([_ApplyHandler])
+            executor = ApplyExecutor(interface, registry)
+            self.executor = executor
+            job = self._complete(interface, value=7)
+            await executor.apply(job.job_id)
+            await executor.wait_idle()
+            resume_reconcile = asyncio.Event()
+            reconcile = executor._reconcile
+
+            async def _paused_reconcile(request):
+                """Hold a reconcile in the lane, where it would refuse the next Revert."""
+                await resume_reconcile.wait()
+                await reconcile(request)
+
+            # Act
+            with mock.patch.object(executor, "_reconcile", _paused_reconcile):
+                try:
+                    _ApplyHandler.fail_revert = True
+                    with self.assertRaisesRegex(ValueError, "revert failed"):
+                        await executor.revert(job.job_id)
+                    _ApplyHandler.fail_revert = False
+                    await asyncio.wait_for(executor.revert(job.job_id), 2)
+                finally:
+                    resume_reconcile.set()
+
+            # Assert
+            self.assertIs(interface.get_job_snapshot(job.job_id).apply_disposition, ApplyDisposition.DECLINED)
+            self.assertEqual(_ApplyHandler.target_values["asset"], 100)
+            self.assertIsNone(interface.get_apply_receipt(job.job_id))
 
     async def test_reapply_is_available_after_revert_failure(self):
         """A failed Revert preserves the receipt and does not block Reapply."""
@@ -1868,6 +1978,37 @@ class TestApplyRuntime(omni.kit.test.AsyncTestCase):
             self.assertEqual(observed, [job.job_id, job.job_id])
             log_error.assert_called_once_with("Queue job-change subscriber failed: subscriber failed after commit")
             del raising, observing
+
+    async def test_automatic_apply_logs_save_failure_after_commit(self):
+        """Distinguish a save failure from a failed Apply and notify the other subscribers."""
+        async with self._temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            self.registry = ApplyHandlerRegistry()
+            self.registry.register_plugins([_ApplyHandler])
+            executor = ApplyExecutor(interface, self.registry)
+            self.executor = executor
+            _ApplyHandler.apply_policy = ApplyPolicy.ALWAYS_AUTOMATIC
+            save = mock.AsyncMock(side_effect=RuntimeError("saving the project failed"))
+            observe = mock.AsyncMock(return_value=None)
+            saving = executor.subscribe_operation_completed(save)
+            observers = [executor.subscribe_operation_completed(observe) for _ in range(2)]
+            observers.pop()
+            _ApplyHandler.before_mutation = lambda _receipt: observers.clear()
+
+            with mock.patch("omni.flux.job_queue.core.apply_executor.carb.log_error") as log_error:
+                job = self._complete(interface, value=7)
+                await asyncio.wait_for(_ApplyHandler.applied.wait(), 2)
+                await asyncio.wait_for(executor.wait_idle(), 2)
+
+            snapshot = interface.get_job_snapshot(job.job_id)
+            self.assertIs(snapshot.apply_disposition, ApplyDisposition.APPLIED)
+            self.assertEqual(interface.get_apply_receipt(job.job_id), _Receipt(100, 7))
+            observe.assert_awaited_once_with(job.apply_binding)
+            log_error.assert_called_once_with(
+                f"Automatic Apply succeeded for job {job.job_id}, but a completion callback failed: "
+                "saving the project failed"
+            )
+            del saving
 
     async def test_reapply_completion_failure_preserves_durable_receipt(self):
         """Failed Reapply completion preserves the original pre-mutation receipt."""

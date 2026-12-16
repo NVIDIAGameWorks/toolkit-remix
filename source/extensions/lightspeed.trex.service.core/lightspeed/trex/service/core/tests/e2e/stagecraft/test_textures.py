@@ -20,7 +20,8 @@ from unittest.mock import patch
 from urllib.parse import quote
 
 import omni.usd
-from lightspeed.trex.texture_replacements.core.shared import setup as texture_replacements_setup
+from lightspeed.trex.material_replacements.core.shared import setup as material_replacements_setup
+from lightspeed.trex.service.core.routes.stagecraft.textures import TextureReplacementsService
 from omni.flux.asset_importer.core.data_models import TEXTURE_TYPE_INPUT_MAP
 from omni.flux.utils.common.api import send_request
 from omni.flux.utils.widget.resources import get_test_data
@@ -28,8 +29,6 @@ from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import open_stage
 from omni.services.core import main
 from pxr import Sdf
-
-from lightspeed.trex.service.core.routes.stagecraft.textures import TextureReplacementsService
 
 
 class TestTextureReplacementsService(AsyncTestCase):
@@ -39,6 +38,11 @@ class TestTextureReplacementsService(AsyncTestCase):
 
         self.context = omni.usd.get_context()
         await open_stage(self.project_path)
+        # Edit the mod layer, as the Toolkit does once a project is open: texture overrides refuse any other layer.
+        stage = self.context.get_stage()
+        stage.SetEditTarget(
+            next(layer for layer in stage.GetLayerStack() if layer.identifier.endswith("replacements.usda"))
+        )
 
         # Register the service in the app
         self.service = TextureReplacementsService()
@@ -114,13 +118,13 @@ class TestTextureReplacementsService(AsyncTestCase):
                 response = await send_request("GET", f"{self.service.prefix}/?{params}")
 
                 # Compare the paths case-insensitively because Windows path casing is not stable.
-                self.assertEqual(str(response).lower(), str(expected_response).lower())
+                self.assertEqual(str(self._as_local_paths(response)).lower(), str(expected_response).lower())
 
     async def test_get_texture_types_returns_expected_response(self):
         # Ask the registered service for the texture types exposed to clients.
         response = await send_request("GET", f"{self.service.prefix}/types")
 
-        # Keep the public response synchronized with every supported replacement type.
+        # Keep the public response synchronized with every texture type.
         self.assertEqual(
             response,
             {
@@ -137,6 +141,7 @@ class TestTextureReplacementsService(AsyncTestCase):
                     "TRANSMITTANCE",
                     "MEASUREMENT_DISTANCE",
                     "SINGLE_SCATTERING",
+                    "SKYBOX",
                     "OTHER",
                 ]
             },
@@ -313,14 +318,14 @@ class TestTextureReplacementsService(AsyncTestCase):
         attribute_spec = edit_layer.GetAttributeAtPath(texture_path)
         current_value = attribute_spec.default.path if attribute_spec is not None else None
         external_value = Sdf.AssetPath("C:/external/raced.dds")
-        execute_command = texture_replacements_setup.commands.execute
+        execute_command = material_replacements_setup.commands.execute
 
         def execute_after_external_edit(*args, **kwargs):
             stage.GetAttributeAtPath(texture_path).Set(external_value)
             return execute_command(*args, **kwargs)
 
         # Send the public HTTP request while the competing edit lands between validation and authoring.
-        with patch.object(texture_replacements_setup.commands, "execute", side_effect=execute_after_external_edit):
+        with patch.object(material_replacements_setup.commands, "execute", side_effect=execute_after_external_edit):
             response = await send_request(
                 "PUT",
                 f"{self.service.prefix}/",
@@ -335,3 +340,30 @@ class TestTextureReplacementsService(AsyncTestCase):
         # The client receives a conflict and the external edit remains authoritative.
         self.assertEqual(response.status_code, 422)
         self.assertEqual(edit_layer.GetAttributeAtPath(texture_path).default, external_value)
+
+    async def test_override_textures_on_the_root_layer_writes_nothing(self):
+        """Refuse a texture write outside the mod layers the game reads."""
+        stage = self.context.get_stage()
+        stage.SetEditTarget(stage.GetRootLayer())
+        before = {layer.identifier: layer.ExportToString() for layer in stage.GetLayerStack()}
+        texture = str(get_test_data("usd/project_example/ingested_assets/output/good/Bricks092-PNG_Color.a.rtex.dds"))
+
+        # A valid texture still must not be written into the project root.
+        response = await send_request(
+            "PUT",
+            f"{self.service.prefix}/",
+            json={
+                "force": False,
+                "textures": [["/RootNode/Looks/mat_BC868CE5A075ABB1/Shader.inputs:diffuse_texture", texture]],
+            },
+            raw_response=True,
+        )
+
+        self.assertEqual(422, response.status_code, msg=response.text)
+        self.assertIn("is not the mod layer", response.text)
+        self.assertEqual(before, {layer.identifier: layer.ExportToString() for layer in stage.GetLayerStack()})
+
+    @staticmethod
+    def _as_local_paths(response: dict) -> dict:
+        """Spell each texture of a textures response as a local path, the way the expected values are built."""
+        return {"textures": [[prim_path, str(Path(texture))] for prim_path, texture in response["textures"]]}

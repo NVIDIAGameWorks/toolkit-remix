@@ -44,6 +44,7 @@ class SelectedMeshResolver(ValueResolver[str]):
     """
 
     label: ClassVar[str] = "Selected Mesh"
+    description: ClassVar[str] = "Read the model file path from an external reference of a selected mesh."
     remix_types: ClassVar[tuple[RemixType, ...]] = (RemixType.MESH_FILE_PATH,)
 
     reference_selection: MeshReferenceSelection = MeshReferenceSelection.SELECTED
@@ -160,6 +161,7 @@ class AllStageMeshesResolver(SelectedMeshResolver, StageExpandingResolver):
     """Expand the input across stage prims with external model references."""
 
     label: ClassVar[str] = "All Meshes"
+    description: ClassVar[str] = "Read model file paths from the external references of meshes in the stage."
 
     # The whole stage has no picked prim, so every reference of each mesh is used by default.
     reference_selection: MeshReferenceSelection = MeshReferenceSelection.ALL

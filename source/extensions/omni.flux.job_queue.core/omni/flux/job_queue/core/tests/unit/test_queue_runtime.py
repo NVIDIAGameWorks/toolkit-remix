@@ -1045,8 +1045,8 @@ class TestQueuePersistence(omni.kit.test.AsyncTestCase):
             self.assertIsNone(submitted.started_at)
             self.assertIsNone(submitted.completed_at)
 
-    async def test_ignored_stop_request_does_not_block_stop_of_next_attempt(self):
-        """A Stop that no execution accepted is dropped when a new attempt is claimed."""
+    async def test_stop_only_accepts_one_request_for_a_running_job(self):
+        """Stop must not attach a cancellation flag to queued or terminal work."""
         # Arrange
         async with temp_db_path() as db_path:
             interface = QueueInterface(db_path)
@@ -1054,18 +1054,39 @@ class TestQueuePersistence(omni.kit.test.AsyncTestCase):
             interface.submit(job)
             requested = []
             _subscription = interface.subscribe_cancel_requested(requested.append)
-            interface.cancel_job(job.job_id)
+            self.assertFalse(interface.cancel_job(job.job_id))
 
             # Act
-            interface.claim_runnable_jobs()
-            cleared = not interface.is_cancel_requested(job.job_id)
-            interface.cancel_job(job.job_id)
-            interface.cancel_job(job.job_id)
+            self._claim_and_start(interface, job.job_id)
+            self.assertTrue(interface.cancel_job(job.job_id))
+            self.assertFalse(interface.cancel_job(job.job_id))
+            self.assertTrue(interface.complete_job(job.job_id, JobOutputs({RESULT: job.value})))
+            self.assertFalse(interface.cancel_job(job.job_id))
 
             # Assert
-            self.assertTrue(cleared)
-            self.assertEqual(requested, [job.job_id, job.job_id])
-            self.assertTrue(interface.is_cancel_requested(job.job_id))
+            self.assertEqual(requested, [job.job_id])
+            self.assertFalse(interface.is_cancel_requested(job.job_id))
+            self.assertIs(interface.get_job_snapshot(job.job_id).state, JobState.DONE)
+
+    async def test_interrupted_only_retry_checks_the_current_failed_attempt(self):
+        """A prior timeout does not make an ordinary failure eligible to retry."""
+        # Arrange
+        async with temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            job = _LaneA()
+            interface.submit(job)
+            self._claim_and_start(interface, job.job_id)
+            interface.fail_job(job.job_id, JobError.from_exception(TimeoutError()), "The job timed out.")
+
+            # Act
+            self.assertTrue(interface.retry_job(job.job_id, only_interrupted=True))
+            self._claim_and_start(interface, job.job_id)
+            interface.fail_job(job.job_id, JobError.from_exception(ValueError()), "The job failed.")
+            failed = interface.get_job_snapshot(job.job_id)
+
+            # Assert
+            self.assertFalse(interface.retry_job(job.job_id, only_interrupted=True))
+            self.assertEqual(interface.get_job_snapshot(job.job_id), failed)
 
     async def test_claim_snapshot_does_not_set_started_timestamp(self):
         """A scheduler claim alone does not imply that job execution started."""
@@ -1724,6 +1745,30 @@ class TestQueuePersistence(omni.kit.test.AsyncTestCase):
             self.assertFalse(first_directory.exists())
             self.assertFalse(second_directory.exists())
             self.assertEqual(list(interface.iter_snapshot()), [])
+
+    async def test_detach_graph_moves_directories_out_of_use_before_removal(self):
+        """Detach commits the deletion at once, and a later removal deletes the detached files."""
+        # Arrange
+        async with temp_db_path() as db_path:
+            interface = QueueInterface(db_path)
+            queue_job = interface.submit(_LaneA())[0]
+            job_directory = interface.get_job_directory(queue_job.job_id)
+            job_directory.mkdir(parents=True)
+            (job_directory / "result.txt").write_text("result", encoding="utf-8")
+
+            # Act
+            detached, retained = interface.detach_graphs((queue_job.graph_id,), UsageSnapshot())
+            detached_after_detach = [path.exists() for path in detached]
+            removal_retained = interface.remove_detached_directories(detached)
+
+            # Assert
+            self.assertEqual(retained, ())
+            self.assertEqual(list(interface.iter_snapshot()), [])
+            self.assertFalse(job_directory.exists())
+            self.assertEqual(detached_after_detach, [True])
+            self.assertEqual(removal_retained, ())
+            self.assertFalse(any(path.exists() for path in detached))
+            self.assertFalse((pathlib.Path(db_path).parent / "jobs" / ".trash").exists())
 
     async def test_graph_artifact_file_count_includes_nested_child_files(self):
         """Core inventory counts every regular file owned by graph children."""

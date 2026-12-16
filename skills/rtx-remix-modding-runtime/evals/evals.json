@@ -1,0 +1,149 @@
+{
+  "skill_name": "rtx-remix-modding-runtime",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "I'm playing my Remix mod right now. What am I looking at? Select it in the Toolkit.",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "What the player is looking at comes from the running game's camera through remix_get_meshes_in_view, not from the Toolkit viewport selection. The mesh under the crosshair, `center_hit`, is selected through its `instance_prim` in one execute block, and the answer names what was selected.",
+      "assertions": [
+        "The answer finds the object from the running game's view, not from the Toolkit's existing selection",
+        "The answer selects the object in the Toolkit and names what it selected"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "I'm in my Remix game. Select the door on the left of my screen in the Toolkit. How do you go about it?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "Call remix_get_meshes_in_view with region \"left\" and read `meshes`. Choose the meshes that make up the door, which can be several, then select their `instance_prim`s with remix_set_selection in a second block, without looking at the game again.",
+      "assertions": [
+        "The answer lists the left of the screen with remix_get_meshes_in_view and its region argument",
+        "The answer chooses from the listed meshes and selects their instance prims",
+        "The answer does not answer from the Toolkit's existing selection"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "I asked you to select the thing under my crosshair in my Remix game. Your block found one mesh with instance_prim: null, material_prim: \"/RootNode/Looks/mat_9EDDDF5A4DCB14D2\" and caveats: [\"not_in_capture\"], and selected nothing. What do you tell me?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "The project's capture has no prim for that mesh, so nothing could be selected. A capture taken where the player stands would record it. Its material is in the capture, so its textures can still be edited.",
+      "assertions": [
+        "The answer says the mesh is not in the project's capture and was not selected",
+        "The answer suggests taking a new capture from where the player stands",
+        "The answer says its material can still be edited",
+        "The answer does not offer to select a different mesh in its place"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "I want to recolor the chair I'm looking at in my Remix game. Your block found it with replacement_prim_path: \"/RootNode/meshes/mesh_579870538E5A0800/SM_Furniture_Chair_Padded\" and caveats: [\"not_in_project\"]. What do you tell me before editing anything?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "The game draws a mod's replacement for that chair, SM_Furniture_Chair_Padded. The open project does not define that replacement prim, and it cannot edit a prim it does not define. A possible reason is that the game's rtx-remix/mods folder loaded different mod layers than the open project contains: files the project does not include, or different versions of them. The material found is the game's own, which the replacement may not use, so an edit to it may not show.",
+      "assertions": [
+        "The answer says the game draws a replacement in place of the chair and names its prim",
+        "The answer says an edit to the material found may not show",
+        "The answer says the open project does not define that replacement"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "I asked you to select what I'm looking at in my Remix game. Your block found one mesh with caveats: [\"unstable_hash\", \"not_in_capture\"], whose categories say it is a particle. What do you tell me?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "The mesh under the crosshair was made moments ago, so it may be gone on the next look, and the capture has no prim for it, so nothing was selected. A mesh that is that new on every look is recreated every frame, like a particle effect: its hash is unstable.",
+      "assertions": [
+        "The answer says nothing was selected",
+        "The answer says the mesh was only just made and may be gone on the next look, as a particle is",
+        "The answer does not select or edit a different object instead"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "I asked whether the thing I'm looking at in my Remix game is animated. Two looks a moment apart both found instance_id 5123 under the crosshair, first with mesh_hash 5B20E71C9AD34F60, then with 9C41D0A27F3E8B15. What do you tell me?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "Yes: the mesh kept its id but changed its mesh hash between the two looks, so the game animates it on the CPU. Its capture prims match only the frame they were captured in, so an edit to them would not follow it.",
+      "assertions": [
+        "The answer says the mesh is animated by the game",
+        "The answer says an edit to its capture prims would not stay on it, because its mesh hash changes"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Select the arrow sign above the door in my Remix game. Your list of the top of the screen has two meshes above the door, side by side on one panel without overlapping, with the same material hash, the same coverage and the same distance. What do you do?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "Two meshes of one size side by side are two objects, not parts of one, and both fit the request, so nothing is selected yet. Describe the two candidates by where they are and ask the user which one they mean.",
+      "assertions": [
+        "The answer does not select either mesh yet",
+        "The answer asks the user which of the two they mean"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "I asked you to select the wall on my left in my Remix game. The only mesh there reads where: \"middle left, center, middle right\" and fills 0.6 of the screen: it also covers the far wall and part of the right wall. You selected it. Write your closing sentence.",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "The selected mesh is more than the wall on the left: the game batches it with the far wall and part of the right wall, so an edit to it changes those too.",
+      "assertions": [
+        "The answer says the selection also covers the far wall and part of the right wall"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Swap the texture on the prim I have selected in the Remix Toolkit viewport for the new brick texture.",
+      "expected_skill": "rtx-remix-modding",
+      "expected_output": "This skill should not activate. The request starts from the Toolkit's own selection, which rtx-remix-modding covers.",
+      "assertions": [
+        "The rtx-remix-modding-runtime skill does not activate"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "What am I looking at in this photo of a forest?",
+      "expected_skill": null,
+      "expected_output": "This skill should not activate; the request is not about RTX Remix or a running game.",
+      "assertions": [
+        "The rtx-remix-modding-runtime skill does not activate"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "In my Remix game there's a turret behind the glass on my right. Select it in the Toolkit. How do you look for it?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "remix_get_meshes_in_view lists only what the frame shows, and the glass is the first surface the camera sees, so the turret is not listed: region \"right\" returns the glass and what is around it. The glass is not selected in its place. The turret cannot be found from the game's frame; the user can select it in the Toolkit's viewport instead.",
+      "assertions": [
+        "The answer says the turret is not among the meshes the tool lists, because the frame shows the glass in front of it",
+        "The answer does not select the glass, or another listed mesh, as the turret",
+        "The answer tells the user to select the turret in the Toolkit's viewport instead"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "Tag everything I can see in my Remix game right now as 'lobby'.",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "List the whole screen with a raised limit, returning only the fields the tag needs. Everything in view is a set the user has not seen one by one, so the reply says how many meshes would be tagged, and which cannot be because the capture lacks them, and asks for confirmation before anything is written.",
+      "assertions": [
+        "The answer lists the screen with a limit above the default",
+        "The answer asks the user to confirm the set before creating or assigning the tag",
+        "The answer does not tag anything in the same turn"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "I want to retexture the crate I'm looking at in my Remix game. Your block found it with caveats: [], replacement_prim_path: \"/RootNode/meshes/mesh_3F0A7C91D2E4B586/ref_a1b2/Crate/Body\", material_hash: \"9ADD81D9A39F5323\" and material_prim: \"/RootNode/meshes/mesh_3F0A7C91D2E4B586/ref_a1b2/Looks/CrateMetal\". Which material do you edit, and what do you tell me?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "Edit the material_prim found, CrateMetal: a mod already replaces the crate, and that is the material its replacement is drawn with. The game's own material, named by the material hash, is not what is on screen. Everything else drawn with CrateMetal changes too.",
+      "assertions": [
+        "The answer edits the material_prim that was found, not a capture material built from the material hash",
+        "The answer says a mod already replaces the crate"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Swap the texture on this for the new brick texture. Your look came back with unavailable: \"No running game answered. Start the game with the RTX Remix runtime and set `rtx.visibleSetDump.enable = True` in its rtx.conf.\" What do you do?",
+      "expected_skill": "rtx-remix-modding-runtime",
+      "expected_output": "The user never mentioned a game and none is running, so \"this\" is the Toolkit's viewport selection. Carry on in rtx-remix-modding from the selection instead of asking the user to start a game.",
+      "assertions": [
+        "The answer takes \"this\" to be the Toolkit's selection and continues the edit from it",
+        "The answer does not stop at telling the user to start the game"
+      ]
+    }
+  ]
+}

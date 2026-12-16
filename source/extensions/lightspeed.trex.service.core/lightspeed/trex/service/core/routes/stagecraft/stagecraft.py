@@ -20,8 +20,14 @@ __all__ = ["StageCraftService"]
 from omni.flux.service.factory import ServiceBase
 
 from .assets import AssetReplacementsService
+from .comfyui import ComfyUIService
+from .jobs import JobsService
 from .layers import LayerManagerService
+from .lights import LightsService
+from .materials import MaterialsService
 from .project import ProjectManagerService
+from .stage import StageService
+from .tags import TagsService
 from .textures import TextureReplacementsService
 
 
@@ -39,12 +45,24 @@ class StageCraftService(ServiceBase):
         layer_manager = LayerManagerService(context_name=context_name)
         asset_replacement = AssetReplacementsService(context_name=context_name)
         texture_replacement = TextureReplacementsService(context_name=context_name)
+        stage = StageService(context_name=context_name)
+        tags = TagsService(context_name=context_name)
+        lights = LightsService(context_name=context_name)
+        materials = MaterialsService(context_name=context_name)
+        jobs = JobsService(context_name=context_name)
+        comfyui = ComfyUIService(context_name=context_name)
 
         # Include the desired services in the app-level service
         self.router.include_router(project_manager.router, prefix=project_manager.prefix)
         self.router.include_router(layer_manager.router, prefix=layer_manager.prefix)
         self.router.include_router(asset_replacement.router, prefix=asset_replacement.prefix)
         self.router.include_router(texture_replacement.router, prefix=texture_replacement.prefix)
+        self.router.include_router(stage.router, prefix=stage.prefix)
+        self.router.include_router(tags.router, prefix=tags.prefix)
+        self.router.include_router(lights.router, prefix=lights.prefix)
+        self.router.include_router(materials.router, prefix=materials.prefix)
+        self.router.include_router(jobs.router, prefix=jobs.prefix)
+        self.router.include_router(comfyui.router, prefix=comfyui.prefix)
 
     @classmethod
     @property

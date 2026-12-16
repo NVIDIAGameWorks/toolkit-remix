@@ -45,7 +45,8 @@ import omni.kit.undo
 import omni.usd
 from lightspeed.common import constants
 from lightspeed.trex.asset_replacements.core.shared import Setup
-from omni.flux.job_queue.core.errors import ApplyExecutionError
+from lightspeed.trex.stage.core.shared import Setup as StageCore
+from omni.flux.job_queue.core.errors import ApplyConflictError, ApplyExecutionError
 from omni.usd import get_context
 from pxr import Sdf, Usd
 
@@ -118,8 +119,11 @@ def get_apply_stage(target: ApplyStageTarget) -> tuple[Usd.Stage, Sdf.Layer]:
         Matching live stage and edit layer.
 
     Raises:
+        ApplyConflictError: If a multi-step edit holds the undo history. Nothing changed, so the executor retries later.
         ApplyExecutionError: If the submitted project or edit layer is unavailable.
     """
+    if StageCore.is_undo_history_held():
+        raise ApplyConflictError("A multi-step edit holds the undo history. Apply works again when the edit finishes.")
     stage = get_context(target.context_name).get_stage()
     if stage is None:
         raise ApplyExecutionError(
@@ -179,10 +183,7 @@ def raise_external_edit() -> None:
 
 def check_apply_stage(target: ApplyStageTarget, stage: Usd.Stage, target_layer: Sdf.Layer) -> None:
     """Reject a stage or edit layer change after a sidecar await."""
-    try:
-        current_stage, current_layer = get_apply_stage(target)
-    except ApplyExecutionError:
-        raise_external_edit()
+    current_stage, current_layer = get_apply_stage(target)
     if current_stage is not stage or current_layer is not target_layer:
         raise_external_edit()
 

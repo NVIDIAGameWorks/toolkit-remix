@@ -5,10 +5,12 @@ details.
 
 ## Responsibilities
 
-- Load, validate, update, and save recent-project entries.
+- Load, validate, update, and save recent-project entries, keeping the newest 41.
 - Read project metadata and report invalid root or non-capture sublayers.
 - Cache validation details with filesystem fingerprints for the project root and every checked non-capture sublayer.
 - Locate project thumbnails.
+- List the recent projects whose files still exist, newest first, for the `get_recent_projects` route of
+  `lightspeed.trex.service.core`.
 
 ## Non-Responsibilities
 
@@ -37,3 +39,6 @@ retries validation. Changes to recent metadata, the root, or any checked non-cap
 When `get_path_detail()` loads recent data itself, it immediately persists a successful cache miss. When a caller
 supplies a shared recent-data mapping, the method mutates that mapping without saving it; the caller owns batching and
 persistence.
+
+`get_recent_projects_with_data_models()` lists the recent entries newest first and leaves out files that no longer
+exist or whose file details it cannot read.

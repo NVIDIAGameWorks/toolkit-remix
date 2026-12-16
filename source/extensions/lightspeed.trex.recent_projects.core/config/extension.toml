@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.1.6"
+version = "1.2.0"
 authors = ["dbataille@nvidia.com", "ptrottier@nvidia.com"]
 repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit"
 changelog = "docs/CHANGELOG.md"
@@ -16,6 +16,8 @@ category = "internal"
 "lightspeed.layer_manager.core" = {}
 "lightspeed.trex.utils.common" = {}
 "omni.client" = {}
+"omni.flux.pip_archive" = {}  # pydantic for the data models
+"omni.flux.service.shared" = {}  # BaseServiceModel for the data models
 "omni.flux.utils.common" = {}
 "omni.usd" = {}
 

@@ -23,11 +23,11 @@ from pathlib import Path
 import omni.usd
 from lightspeed.common import constants
 from lightspeed.trex.utils.common.asset_utils import is_asset_ingested
-from lightspeed.trex.utils.common.prim_utils import is_material_prototype
+from lightspeed.trex.utils.common.prim_utils import get_prototype, is_material_prototype
 from omni.flux.asset_importer.core.data_models import SUPPORTED_TEXTURE_EXTENSIONS as _SUPPORTED_TEXTURE_EXTENSIONS
 from omni.flux.utils.common import path_utils
 from omni.flux.utils.common.omni_url import OmniUrl
-from pxr import Sdf, Usd
+from pxr import Sdf, Usd, UsdGeom
 
 from .enums import ReplacementAssetType
 
@@ -63,8 +63,38 @@ class AssetReplacementsValidators:
         return prim_path
 
     @classmethod
-    def is_valid_mesh(cls, prim_path: str):
-        if not re.match(constants.REGEX_MESH_PATH, prim_path) and not re.match(constants.REGEX_IN_MESH_PATH, prim_path):
+    def is_imageable_prim(cls, prim_path: str, context_name: str):
+        """Refuse a prim that the viewport cannot frame, as the Focus in Viewport action does.
+
+        Args:
+            prim_path: The path of a prim that exists in the stage.
+            context_name: The USD context of the stage.
+
+        Returns:
+            The prim path.
+
+        Raises:
+            ValueError: If the prim is not `UsdGeom.Imageable`, such as a material: a prim that can be imaged but has
+                no bounds, such as an empty group, passes.
+        """
+        prim = omni.usd.get_context(context_name).get_stage().GetPrimAtPath(prim_path)
+        if not UsdGeom.Imageable(prim):
+            raise ValueError(
+                f"{constants.FOCUS_IN_VIEWPORT_TOOLTIP_DISABLED}: {prim_path} is not a drawable prim, such as a mesh, "
+                "an instance or a light"
+            )
+        return prim_path
+
+    @classmethod
+    def is_valid_mesh(cls, prim_path: str, context_name: str):
+        model_path = prim_path
+        if model_path.startswith(constants.INSTANCE_PATH):
+            # A prim in an instance stands for its model's prim, which must exist.
+            prototype = get_prototype(omni.usd.get_context(context_name).get_stage().GetPrimAtPath(model_path))
+            model_path = str(prototype.GetPath()) if prototype else model_path
+        if not re.match(constants.REGEX_MESH_PATH, model_path) and not re.match(
+            constants.REGEX_IN_MESH_PATH, model_path
+        ):
             raise ValueError(f"The prim path does not point to a model: {prim_path}")
 
         return prim_path

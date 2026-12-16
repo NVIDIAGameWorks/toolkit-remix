@@ -20,7 +20,15 @@ from __future__ import annotations
 import dataclasses
 import traceback
 
-__all__ = ("ApplyExecutionError", "JobError", "JobExecutionError", "QueueSubmissionError")
+__all__ = (
+    "ApplyConflictError",
+    "ApplyExecutionError",
+    "GraphOrderConflictError",
+    "JobError",
+    "JobExecutionError",
+    "JobNotFoundError",
+    "QueueSubmissionError",
+)
 
 
 class _ExecutionError(Exception):
@@ -50,6 +58,22 @@ class _ExecutionError(Exception):
 
 class ApplyExecutionError(_ExecutionError):
     """Carry explicit user-facing Apply text beside an underlying diagnostic."""
+
+
+class ApplyConflictError(ApplyExecutionError, RuntimeError):
+    """Report a state or prerequisite that prevents an Apply action."""
+
+    def __init__(self, reason: str, diagnostic: Exception | None = None) -> None:
+        """Give the caller a reason for the refused action."""
+        super().__init__(reason, diagnostic if diagnostic is not None else RuntimeError(reason))
+
+
+class GraphOrderConflictError(ValueError):
+    """Report a reorder request that does not include every graph."""
+
+
+class JobNotFoundError(KeyError):
+    """Report that a job no longer exists in the queue."""
 
 
 class JobExecutionError(_ExecutionError):

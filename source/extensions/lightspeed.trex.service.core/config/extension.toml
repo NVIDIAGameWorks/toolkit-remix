@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "3.0.0"
+version = "7.2.0"
 authors =["Pierre-Oliver Trottier <ptrottier@nvidia.com>"]
 title = "NVIDIA RTX Remix Micro-Service Core"
 description = "Micro-Service for NVIDIA RTX Remix Core"
@@ -13,18 +13,31 @@ preview_image = "data/preview.png"
 
 [dependencies]
 "lightspeed.common" = {}
+"lightspeed.event.events" = {}
+"lightspeed.events_manager" = {}
 "lightspeed.layer_manager.core" = {}
+"lightspeed.trex.asset_pipeline.core" = {}
 "lightspeed.trex.asset_replacements.core.shared" = {}
-"lightspeed.trex.texture_replacements.core.shared" = {}
+"lightspeed.trex.material_replacements.core.shared" = {}
+"lightspeed.trex.comfyui.core" = {version = "6.1.0"}
+"lightspeed.trex.recent_projects.core" = {}
+"lightspeed.trex.stage.core.shared" = {}
 "omni.flux.asset_importer.core" = {}
+"omni.flux.custom_tags.core" = {}
 "omni.flux.factory.base" = {}
 "omni.flux.pip_archive" = {}  # Required for Pydantic.
-"omni.flux.service.factory" = {version = "3.0"}
+"omni.flux.service.factory" = {version = "3.1"}
+"omni.flux.job_queue.core" = {version = "5.1.0"}
+"omni.flux.nvtt.core" = {}
+"omni.flux.service.shared" = {}
+"omni.flux.utils.common" = {}
 "omni.flux.validator.factory" = {}
 "omni.flux.validator.manager.core" = {}
 "omni.flux.validator.mass.core" = {}
 "omni.flux.validator.mass.service" = {}
+"omni.kit.commands" = {}
 "omni.services.core" = {}
+"omni.usd" = {}
 "omni.flux.validator.plugin.check.usd" = {}  # Must be loaded before the services
 "omni.flux.validator.plugin.context.usd_stage" = {}  # Must be loaded before the services
 "omni.flux.validator.plugin.resultor.file" = {}  # Must be loaded before the services
@@ -35,15 +48,24 @@ name = "lightspeed.trex.service.core"
 
 [[test]]
 dependencies = [
+    # As in the headless app, where auto-save is on: save_global_muteness keeps layer muteness in the root layer, which
+    # Kit writes an update after a mute. test_saving checks a save waits for that write.
+    "lightspeed.event.save_global_muteness",
     "lightspeed.trex.tests.dependencies",
 ]
 
 args = [
-    "--/renderer/mdl/searchPaths/templates=${lightspeed.trex.app.resources}/deps/omni_core_materials/Base;${kit}/mdl/core/Base;${kit}/mdl/core/Volume;${kit}/mdl/core/mdl"
+    "--/renderer/mdl/searchPaths/templates=${lightspeed.trex.app.resources}/deps/omni_core_materials/Base;${kit}/mdl/core/Base;${kit}/mdl/core/Volume;${kit}/mdl/core/mdl",
+    # Kit flags the project as edited whenever a /rtx setting changes, and the renderer adds its default /rtx settings
+    # once, at a moment of its own: keep render settings out of the stage so test_saving sees only the routes' changes.
+    "--/app/omni.usd/storeRenderSettingsToUsdStage=false",
 ]
 
 stdoutFailPatterns.exclude = [
     "*[omni.kit.registry.nucleus.utils.common] Skipping deletion of:*",
+    # test_saving makes a layer read-only to prove a failed save is reported.
+    "*[omni.usd] Runtime Error: in _WriteToFile*Cannot save layer*",
+    "*[omni.usd] ERROR! Failed to save layer*due to permission issue*",
 ]
 
 [[test]]
@@ -61,6 +83,8 @@ args = [
 
 [settings.exts."lightspeed.trex.service.core"]
 header = "application/lightspeed.remix.service+json"
+# Save the project after each change made through the routes or MCP tools. The headless app turns it on.
+service_auto_save = false
 
 [[settings.exts."lightspeed.trex.service.core".services]]
 name = "StageCraftService"

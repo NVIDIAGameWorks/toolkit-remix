@@ -568,14 +568,20 @@ class SetupUI(_WorkspaceWidget):
         if support_level == _RemixSupport.NOT_SUPPORTED:
             _show_remix_failure_dialog(error_message)
 
-    def frame_viewport_selection(self, selection: list[str] = None):
+    def frame_viewport_selection(self, selection: list[str] = None) -> bool:
+        """Frame prims in this viewport, after moving off the read-only game camera.
+
+        Args:
+            selection: The prim paths to frame. None frames the current selection.
+
+        Returns:
+            Whether the viewport camera was framed.
+        """
         if not _ensure_editable_camera(self._viewport_layers.viewport_api, "Frame/focus"):
-            return
+            return False
         if selection is None:
-            # frame the current selection:
-            _frame_viewport_selection(viewport_api=self._viewport_layers.viewport_api)
-            return
-        _frame_viewport_prims(viewport_api=self._viewport_layers.viewport_api, prims=selection)
+            return _frame_viewport_selection(viewport_api=self._viewport_layers.viewport_api)
+        return _frame_viewport_prims(viewport_api=self._viewport_layers.viewport_api, prims=selection)
 
     def toggle_viewport_property_panel(self, forced_value: bool = False, value: bool = False):
         if ((forced_value and value) or not self._property_panel_frame.visible) and self.___first_time_show_properties:

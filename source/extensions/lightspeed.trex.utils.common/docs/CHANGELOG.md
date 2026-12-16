@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.8.0]
+### Changed
+- Made `camera.compute_world_range` public, so the asset core reads prim bounds as the viewport frames them
+
 ## [2.7.0]
 ### Added
 - Extended property-transfer filtering to handle batches with shared source-layer eligibility.

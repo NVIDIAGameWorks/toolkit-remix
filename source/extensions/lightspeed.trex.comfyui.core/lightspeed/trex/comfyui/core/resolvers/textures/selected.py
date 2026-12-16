@@ -28,3 +28,4 @@ class SelectedTextureResolver(TextureResolverBase):
     """Resolve one texture from each selected material's shader inputs."""
 
     label: ClassVar[str] = "Selected Texture"
+    description: ClassVar[str] = "Read the path of the specified texture from the material of a selected prim."

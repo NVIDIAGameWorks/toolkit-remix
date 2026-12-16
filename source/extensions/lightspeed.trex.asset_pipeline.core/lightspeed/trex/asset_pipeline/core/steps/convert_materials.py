@@ -25,6 +25,7 @@ import threading
 from collections.abc import Iterator
 
 import carb
+import omni.kit.undo
 from omni.flux.asset_pipeline.core import PipelineContext, PipelineStep
 from omni.flux.utils.material_converter import MaterialConverterCore, get_converter_builder
 from omni.flux.utils.material_converter.utils import SupportedShaderInputs, SupportedShaderOutputs
@@ -171,7 +172,10 @@ async def _convert_material_if_needed(
             f"cannot convert to {target_output.value}"
         )
 
-    success, message, was_skipped = await MaterialConverterCore.convert(context_name, converter)
+    # The converter's commands edit the pipeline's own stage. Kit has one undo history for the app, so record no step
+    # that a user Undo could reach. The conversion does not yield to the event loop, so no user command is lost.
+    with omni.kit.undo.disabled():
+        success, message, was_skipped = await MaterialConverterCore.convert(context_name, converter)
     if not success:
         raise RuntimeError(message or f"Failed to convert material {material_prim.GetPath()} to {target_output.value}")
     return not was_skipped

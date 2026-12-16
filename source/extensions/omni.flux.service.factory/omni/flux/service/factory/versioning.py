@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterable
 from copy import copy
 from email.message import Message
 from types import MethodType
@@ -46,6 +46,7 @@ __all__ = ["VersionedAPIRouter", "init_versioning"]
 
 _Version = tuple[int, int]
 _VERSION_ATTRIBUTE = "version"
+_REPLACES_ATTRIBUTE = "replaces"
 # Name-based marker, so routes from a module before a reload still count as versioned.
 _ROUTE_MARKER = "flux_versioned_route"
 _VERSION_FORMAT = re.compile(r"([0-9]+)\.([0-9]+)")
@@ -80,6 +81,7 @@ class VersionedAPIRoute(APIRoute):
 
     def __init__(self, path: str, endpoint: Callable[..., Any], **kwargs: Any) -> None:
         self.version: _Version = getattr(endpoint, _VERSION_ATTRIBUTE, (1, 0))
+        self.replaces: tuple[str, ...] = getattr(endpoint, _REPLACES_ATTRIBUTE, ())
         super().__init__(path, endpoint, **kwargs)
 
     def matches(self, scope: Scope) -> tuple[Match, Scope]:
@@ -93,18 +95,17 @@ class VersionedAPIRoute(APIRoute):
         context = _get_scope_effective_route_context(scope)
         path = context.path_format if context is not None and context.original_route is self else self.path_format
         # Scan the live app routes in O(n) per match. Add an index if the scan becomes slow.
-        keys = {}
         entries = []
         for original, included in _iter_routes_with_context(scope["app"].routes):
-            if not hasattr(original, _ROUTE_MARKER):
-                continue
-            route = cast(VersionedAPIRoute, original)
-            if scope["method"] in route.methods:
-                effective_route = route if included is None else included
-                route_path = effective_route.path_format
-                group = keys.setdefault(route_path, _endpoint_key(route, route_path))
-                entries.append((group, route.version, effective_route))
-        versions = [(version, route) for key, version, route in entries if key == keys[path]]
+            if hasattr(original, _ROUTE_MARKER):
+                entries.append((cast(VersionedAPIRoute, original), original if included is None else included))
+        keys = _endpoint_keys([(route, effective_route.path_format) for route, effective_route in entries])
+        method = scope["method"]
+        versions = [
+            (route.version, effective_route)
+            for route, effective_route in entries
+            if method in route.methods and keys[effective_route.path_format, method] == keys[path, method]
+        ]
         local = {version for version, route in versions if route.path_format == path}
         if requested in local:
             if requested != self.version:
@@ -116,9 +117,10 @@ class VersionedAPIRoute(APIRoute):
             request_path = get_route_path(scope)
             if any(route.path_regex.match(request_path) for route in moved_routes):
                 return Match.NONE, {}
-            other_path = min(route.path_format for route in moved_routes)
+            other_paths = sorted({route.path_format for route in moved_routes})
             child_scope[_VERSION_ERROR] = (
-                f"Version {_version_label(requested)} of this endpoint uses the path {other_path}"
+                f"Version {_version_label(requested)} of this endpoint uses the "
+                f"{'path' if len(other_paths) == 1 else 'paths'} {', '.join(other_paths)}"
             )
         elif requested is not None:
             available = ", ".join(_version_label(version) for version in sorted({version for version, _ in versions}))
@@ -163,17 +165,42 @@ class VersionedAPIRouter(APIRouter):
         super().add_api_route(path, endpoint, **kwargs)
 
     @staticmethod
-    def set_api_version(version: _Version) -> Callable[[DecoratedCallable], DecoratedCallable]:
-        """Set the endpoint version before the router registers the route."""
+    def set_api_version(
+        version: _Version, replaces: Iterable[str] = ()
+    ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+        """Set the endpoint version before the router registers the route.
+
+        Args:
+            version: The major and minor version of the endpoint.
+            replaces: The operation IDs of other endpoints that this version replaces. Their routes with the same
+                method become older versions of this endpoint, under any router prefix. Use it when the new version
+                changes the operation ID, or when it takes the place of more than one endpoint.
+
+        Raises:
+            ValueError: The version is not two non-negative integers, or `replaces` is not operation IDs.
+        """
         if (
             not isinstance(version, tuple)
             or len(version) != 2
             or any(not isinstance(part, int) or isinstance(part, bool) or part < 0 for part in version)
         ):
             raise ValueError("API version must be a tuple of two non-negative integers")
+        message = "Replaced endpoints must be a collection of operation IDs"
+        # A single string is iterable too, but it is one operation ID, not a collection of them.
+        if isinstance(replaces, str):
+            raise ValueError(message)
+        try:
+            entries = iter(replaces)
+        except TypeError as error:
+            raise ValueError(message) from error
+        replaced = tuple(entries)
+        if any(not isinstance(item, str) or not item for item in replaced):
+            raise ValueError(message)
 
         def decorator(endpoint: DecoratedCallable) -> DecoratedCallable:
-            setattr(endpoint.__func__ if isinstance(endpoint, MethodType) else endpoint, _VERSION_ATTRIBUTE, version)
+            target = endpoint.__func__ if isinstance(endpoint, MethodType) else endpoint
+            setattr(target, _VERSION_ATTRIBUTE, version)
+            setattr(target, _REPLACES_ATTRIBUTE, replaced)
             return endpoint
 
         return decorator
@@ -232,21 +259,55 @@ def _parse_accept(header: str, vendor: str) -> _Version | None:
 
 
 def _endpoint_key(route: APIRoute, path: str) -> tuple[str, str]:
-    """
-    Identify the endpoint that a route is a version of. Call it for the first route on each path for one method.
-
-    Versions of one endpoint share the method and the path, or the operation ID under one router prefix. A version can
-    use another path, for example to move a path parameter into the body.
-    """
     if route.operation_id:
         return route.operation_id, path.removesuffix(route.path_format)
     return "", path
 
 
+def _endpoint_keys(routes: Iterable[tuple[APIRoute, str]]) -> dict[tuple[str, str], tuple[str, str, str]]:
+    """
+    Identify the endpoint that each mounted path and method is a version of.
+
+    Versions of one endpoint share the method and the path, or the operation ID under one router prefix. A version can
+    use another path, for example to move a path parameter into the body. The first route on a path gives the key for
+    that path and method. A route that `replaces` operation IDs joins their endpoints for its methods, under any
+    router prefix and also through a chain of replacements.
+
+    Args:
+        routes: Each versioned route as it was registered, with its mounted path.
+
+    Returns:
+        For each mounted path and method, the method and the key of its endpoint. Equal values are one endpoint.
+    """
+    keys: dict[tuple[str, str], tuple[str, str, str]] = {}
+    by_operation: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
+    replacements = []
+    for route, path in routes:
+        for method in route.methods:
+            key = keys.setdefault((path, method), (method, *_endpoint_key(route, path)))
+            if route.operation_id:
+                by_operation.setdefault((route.operation_id, method), []).append(key)
+            replacements.extend((key, operation_id, method) for operation_id in getattr(route, _REPLACES_ATTRIBUTE, ()))
+
+    # Union-find over the keys: a replacement joins two endpoints, whatever other replacements joined before.
+    parents: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+
+    def find(key: tuple[str, str, str]) -> tuple[str, str, str]:
+        while key in parents:
+            key = parents[key]
+        return key
+
+    for key, operation_id, method in replacements:
+        for replaced in by_operation.get((operation_id, method), ()):
+            if (root := find(replaced)) != (new_root := find(key)):
+                parents[root] = new_root
+    return {location: find(key) for location, key in keys.items()}
+
+
 def _versioned_openapi(app: FastAPI, vendor: str) -> dict[str, Any]:
     routes = []
     versioned_paths: dict[str, _VersionedPath] = {}
-    endpoint_keys = {}
+    versioned_routes = []
     for original, context in _iter_routes_with_context(app.routes):
         if not hasattr(original, _ROUTE_MARKER):
             routes.append(RouteContext(original, context))
@@ -256,8 +317,7 @@ def _versioned_openapi(app: FastAPI, vendor: str) -> dict[str, Any]:
         effective_route = original if context is None else context
         mounted_path = effective_route.path_format
         # A hidden route can supply the first group key for this path and method.
-        for method in effective_route.methods:
-            endpoint_keys.setdefault((mounted_path, method), _endpoint_key(original, mounted_path))
+        versioned_routes.append((original, mounted_path))
 
         # Use a unique path key and operation ID so FastAPI generates a schema for every version without a warning.
         route = copy(effective_route)
@@ -292,6 +352,7 @@ def _versioned_openapi(app: FastAPI, vendor: str) -> dict[str, Any]:
         separate_input_output_schemas=app.separate_input_output_schemas,
         external_docs=app.openapi_external_docs,
     )
+    endpoint_keys = _endpoint_keys(versioned_routes)
     paths = {}
     endpoints = {}
     for key, methods in schema["paths"].items():

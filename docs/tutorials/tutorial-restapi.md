@@ -966,90 +966,66 @@ class (`rtx_remix_addon/utils/api.py`).
 
 #### Building the utility methods
 
-You will need the following utility methods:
+Add `ingest_models` to import the exported meshes. Add `append_file_path` to attach the resulting USD files.
 
-- `get_output_path` - To get the current project's default output path for ingested assets
-- `ingest_models` - To ingest the Blender assets into the RTX Remix Toolkit
-- `replace_file_path` - To replace the file path of an asset in the RTX Remix Toolkit with the newly ingested asset
-
-Starting with the `get_output_path` method, all we need is to request the path from the REST API and return it.
-
-```python
-def get_output_path(self) -> str:
-    """
-    Get the default ingested assets output path for the currently opened project.
-    """
-    response = self._send_request(HTTPMethod.GET, "/stagecraft/assets/default-directory")
-    return response.get("asset_path")
-```
-
-The `ingest_models` method is slightly more complex. It will get a list of input paths and an output path as arguments
-and return the output paths of the ingested assets when the ingestion is complete.
-
-We also added optional arguments to set the executor and usd extension. Note that the arguments are not required to
-ingest the assets.
-
-The complexity of the method comes from the data built and received. Whilst a lot of options are available, we only
-need to send the input files and the output directory for the ingestion to succeed.
-
-We will also utilize the ingestion dataflows to get the output paths when the ingestion is complete.
+Open a project saved on this computer before you import. The example uses the default project output directory.
+Send the import POST as version `2.0`. The job GET uses version `1.0`, the default for `_send_request`.
+Read each output job once without a wait. Wait only while execution or automatic Apply can continue.
+Import can also accept textures in the same request. Set `asset_type` on every item and `texture_type` on each texture.
 
 ```python
-def ingest_models(
-    self, input_paths: list[str], output_path: str, executor: int = 1, usd_extension: str = "usd"
-) -> list[str]:
-    """
-    Ingest a Blender mesh.
+def ingest_models(self, input_paths: list[str]) -> list[str]:
+    """Import models and return their validated USD paths.
 
     Args:
-        input_paths: A list of absolute file paths to the meshes to ingest
-        output_path: The output path where the ingested assets will be stored
+        input_paths: Absolute file paths to the exported models.
 
     Returns:
-        A list of absolute file paths to the ingested assets
+        Published USD paths after Apply and validation succeed.
+
+    Raises:
+        RuntimeError: An import job or its Apply failed, or its output is not valid.
     """
+    jobs = self._send_request(
+        HTTPMethod.POST,
+        "/stagecraft/assets/import",
+        data={"items": [{"asset_type": "model", "path": path} for path in input_paths]},
+        version="2.0",
+    )
 
-    if executor not in [0, 1]:
-        raise ValueError(f"Unsupported executor: {executor}.")
-
-    if usd_extension not in ["usd", "usda", "usdc"]:
-        raise ValueError(f"Unsupported USD extension: {usd_extension}.")
-
-    # Prepare the data for the API request
-    data = {
-        "executor": executor,
-        "context_plugin": {
-            "data": {
-                "input_files": input_paths,
-                "output_directory": output_path,
-                "output_usd_extension": usd_extension,
-            },
-        }
-    }
-
-    # Send the request
-    response = self._send_request(HTTPMethod.POST, "/ingestcraft/mass-validator/queue/model", data=data)
-
-    # Get the output paths when the ingestion is complete
     output_paths = []
-    for completed_task in response.get("completed_schemas"):
-        dataflows = completed_task.get("context_plugin").get("data").get("data_flows")
-        for dataflow in dataflows:
-            if dataflow.get("channel") != "ingestion_output":
-                continue
-            output_paths.extend(dataflow.get("output_data"))
+    for job in jobs:
+        endpoint = f"/stagecraft/jobs/{job['output_job_id']}"
+        details = self._send_request(HTTPMethod.GET, endpoint)
+        while True:
+            apply_state = details["apply_state"]
+            outputs = details["output_files"]
+            if details["state"] == "FAILED" or (details["state"] == "SKIPPED" and not outputs):
+                raise RuntimeError(details["error_message"] or details["state_reason"] or "Model import failed.")
+            if apply_state["operation"] == "apply_failed":
+                raise RuntimeError(apply_state["error_message"] or apply_state["reason"] or "Import Apply failed.")
+            if apply_state["disposition"] in {"declined", "not_applicable"}:
+                raise RuntimeError(apply_state["reason"] or "Import output did not apply.")
+            if apply_state["disposition"] == "applied":
+                break
+            details = self._send_request(HTTPMethod.GET, endpoint, params={"wait_seconds": 5})
+
+        if not outputs:
+            raise RuntimeError("Import finished without a published model.")
+        for output in outputs:
+            if not output["validation_passed"]:
+                raise RuntimeError(f"Model failed validation: {output['path']}")
+        # The primary model comes first. Sublayers and textures follow it and are not references.
+        output_paths.append(outputs[0]["path"])
 
     return output_paths
 ```
 
-Lastly, we need to build the `append_file_path` method. This method will take a Prim Path, and an Asset File Path, and
-will append the asset file path to the asset in the RTX Remix Toolkit.
+Add `append_file_path` to add a reference to the target prim.
 
 ```python
-def append_file_path(self, prim_path: str, asset_file_path: str):
-    """
-    Replace an asset reference file path with a new one.
-    """
+def append_file_path(self, prim_path: str, asset_file_path: str) -> None:
+    """Add a reference to the published asset."""
     encoded_path = self._encode_string(prim_path)
     data = {
         "asset_file_path": asset_file_path
@@ -1082,34 +1058,10 @@ class REMIX_PG_ExportAssetsProperties(bpy.types.PropertyGroup):
         name="Export Target",
         description="The target object to export",
     )
-
-    ingestion_executor: bpy.props.EnumProperty(
-        name="Ingestion Executor",
-        description="Choose the RTX Remix ingestion executor",
-        items=[
-            ("0", "Current Process", "Execute ingestion in the current process"),
-            ("1", "External Process", "Execute ingestion in an external process")
-        ],
-        default="1"
-    )
-
-    usd_extension: bpy.props.EnumProperty(
-        name="USD Extension",
-        description="Choose the USD file extension",
-        items=[
-            ("usd", "USD", "Universal Scene Description"),
-            ("usda", "USDA", "USD ASCII"),
-            ("usdc", "USDC", "USD Crate (binary)")
-        ],
-        default="usd"
-    )
 ```
 
 The assets scale property will be used to scale the assets when exporting them using Blender. The export target property
 will be used to specify the target object to export.
-
-The ingestion executor property will be used to specify the ingestion executor during the ingestion. The USD extension
-property will be used to specify the file extension for the ingested assets.
 
 We will also need to make sure the Property Group is registered in the `rtx_remix_addon/properties/__init__.py` file.
 
@@ -1178,21 +1130,9 @@ class REMIX_OT_ExportAssets(bpy.types.Operator):
         self._api = None
 ```
 
-Just like we did with the `REMIX_OT_ImportAssets` operator, we will now implement the `execute` method.
-
-The method may look daunting but the comments should make it easier to understand.
-
-- Similarly to the `execute` method of the `REMIX_OT_ImportAssets` operator, we start by validating the inputs and the
-  state the of the API.
-- We then get the RTX Remix Toolkit selection and make sure we have a target asset to append our exported assets to.
-- The next step is then to get the output path for the ingestion process.
-- After that's done, we select the export target in Blender to make sure we export the correct assets.
-- We then use the `bpy.ops.file.pack_all()` operator to collect all the textures for the exported asset.
-- Once that's done, we setup a temporary directory and use the the export target's name to create a temporary file path.
-- Next, we export the target object to an OBJ file in the temporary directory, and ingest it using the `APIUtils`'s
-  `ingest_models` method.
-- Finally, we append the absolute file paths of the ingested assets to the target mesh using `APIUtils`'s
-  `append_file_path` method.
+Implement `execute` to select the target mesh in Remix and export the Blender object to a temporary OBJ file.
+Keep the temporary file until import and Apply finish. Attach the validated USD files to the target mesh.
+The example reports a job or validation error without attaching any output.
 
 ```python
 def execute(self, context):
@@ -1227,9 +1167,6 @@ def execute(self, context):
         # If multiple meshes are selected in Remix, use the first one
         target_mesh = meshes[0]
 
-        # Get the ingestion output path
-        output_path = self._api.get_output_path()
-
         # Selected the Export Target
         bpy.ops.object.select_all(action="DESELECT")
         props.export_target.select_set(True)
@@ -1252,13 +1189,7 @@ def execute(self, context):
                 export_triangulated_mesh=True,
             )
 
-            # Ingest the exported model
-            ingested_paths = self._api.ingest_models(
-                [temp_file],
-                output_path,
-                executor=int(props.ingestion_executor),
-                usd_extension=props.usd_extension
-            )
+            ingested_paths = self._api.ingest_models([temp_file])
 
         # Append the references to the target mesh
         for ingested_path in ingested_paths:
@@ -1362,8 +1293,6 @@ class REMIX_PT_ViewportPanel(bpy.types.Panel):
         # Add the operator properties
         props = context.scene.remix_export_props
         box_col.prop(props, "export_target")
-        box_col.prop(props, "ingestion_executor")
-        box_col.prop(props, "usd_extension")
         box_col.prop(props, "assets_scale")
 ```
 

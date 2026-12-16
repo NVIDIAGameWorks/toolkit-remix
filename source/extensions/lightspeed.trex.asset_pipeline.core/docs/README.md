@@ -93,6 +93,8 @@ jobs, and persistence or Apply integration.
 - `get_block_reason()` in `jobs/reference_apply.py` makes `ApplyStageWatcher` watch the USD context of every
   stage target it checks. When that context opens or closes a project, the watcher refreshes Apply and Revert
   availability, and on open it reconciles the pending jobs so automatic Apply runs once the project is back.
+  Apply and Revert also refuse a target while `Setup.holding_undo_history()` holds the shared undo history.
+  The watcher reconciles pending automatic jobs after the last hold ends. Stage checks repeat after sidecar writes.
 - The `metadata` module exposes `capture_metadata_receipt()`,
   `write_metadata_for_paths()`, `revert_metadata()`, and
   `write_input_sidecars()`, the utility both default handlers and a

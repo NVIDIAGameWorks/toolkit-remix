@@ -114,6 +114,8 @@ def create_default_resolver(
         Default resolver selected by the combined resolver rule.
     """
     resolver_type = get_resolver_rule(remix_type, native_type).default
+    if resolver_type is ConstantResolver:
+        normalize_native_value(native_type, default_value)
     return create_resolver(resolver_type, native_type, default_value, context_name)
 
 
@@ -128,13 +130,12 @@ def create_resolver(
     Args:
         resolver_type: Exact resolver class selected from the shared catalog.
         native_type: Native Python type declared by the workflow input.
-        default_value: Authored workflow value validated for Constants and passed to other resolvers.
+        default_value: Authored workflow value passed to semantic resolvers.
         context_name: USD context semantic resolvers should inspect.
 
     Returns:
         Resolver initialized for the workflow input.
     """
     if resolver_type is ConstantResolver:
-        normalize_native_value(native_type, default_value)
         return ConstantResolver(value_type=native_type)
     return resolver_type.create(default_value, context_name)

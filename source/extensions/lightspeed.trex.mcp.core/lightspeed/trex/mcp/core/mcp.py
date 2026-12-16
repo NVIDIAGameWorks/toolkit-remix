@@ -21,6 +21,7 @@ import asyncio
 import concurrent.futures
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -31,12 +32,14 @@ import carb
 import fastmcp.server.providers.openapi as fastmcp_openapi
 import omni.usd
 import uvicorn
+from fastapi import FastAPI
 from fastmcp import FastMCP
-from fastmcp.utilities.openapi import HTTPRoute, format_description_with_responses
 from omni.flux.utils.common.version import get_app_version
 from omni.services.core import main
 
 from . import discovery
+from .code_mode import enable_code_mode
+from .runtime import add_runtime_tools
 
 # fastmcp logs to stderr through its own handler, which Kit stamps `[Error]` and the test harness fails the
 # run over. At import, so a caller reaching `from_fastapi` directly is covered.
@@ -52,6 +55,8 @@ logging.getLogger("fastmcp.server.server").addFilter(
 
 _FALLBACK_PORT_RANGE = range(18014, 18020)
 _PORT_SETTING_PATH = "/exts/lightspeed.trex.mcp.core/port"
+# Set to the MCP endpoint while this process listens on it, and empty otherwise.
+_ENDPOINT_SETTING_PATH = "/exts/lightspeed.trex.mcp.core/endpoint"
 _DEFAULT_TRANSPORT = "streamable-http"
 # Mirrors the transports FastMCP's `http_app` accepts. Its other transport, stdio, binds the process's own
 # stdin/stdout instead of returning an app to serve, so it cannot reach this Uvicorn path.
@@ -89,24 +94,25 @@ _CURATED_ROUTE_MAPS = [
 ]
 
 
-def _describe_tool(route: HTTPRoute, tool: fastmcp_openapi.OpenAPITool) -> None:
-    """Add the route's request body and response guidance to the description fastmcp starts from.
-
-    Clients such as Hermes Agent show the model a tool's description and input schema but not its output
-    schema, so the responses are documented in prose as well.
+def _deprecated_route_maps(app: FastAPI) -> list[fastmcp_openapi.RouteMap]:
+    """Exclude the operations the REST app marks deprecated, so that agents only see the routes that replace them.
 
     Args:
-        route: The OpenAPI route the tool was built from.
-        tool: The tool fastmcp built for the route.
+        app: The Toolkit's REST app.
+
+    Returns:
+        One route map per deprecated operation, which excludes it from the tools.
     """
-    # Body-wide guidance is not part of the input schema; property guidance already is.
-    body = route.request_body.model_copy(update={"content_schema": {}}) if route.request_body else None
-    # Reuse the FastMCP response format. Do not parse or summarize Markdown.
-    tool.description = format_description_with_responses(
-        route.description or route.summary or f"Executes {route.method} {route.path}",
-        route.responses,
-        request_body=body,
-    )
+    return [
+        fastmcp_openapi.RouteMap(
+            methods=[method.upper()],
+            pattern=f"^{re.escape(path)}$",
+            mcp_type=fastmcp_openapi.MCPType.EXCLUDE,
+        )
+        for path, path_item in app.openapi()["paths"].items()
+        for method, operation in path_item.items()
+        if isinstance(operation, dict) and operation.get("deprecated")
+    ]
 
 
 def _format_endpoint_host(host: str) -> str:
@@ -126,6 +132,7 @@ class _ServiceReadyServer(uvicorn.Server):
         self._transport = transport
         self._manifest_path: Path | None = None
         self._manifest: dict = {}
+        self._endpoint: str | None = None
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         """Start listening and publish the service-ready timestamp."""
@@ -145,6 +152,8 @@ class _ServiceReadyServer(uvicorn.Server):
                 "version": get_app_version(),
                 "pid": os.getpid(),
             }
+            self._endpoint = self._manifest["mcp_endpoint"]
+            settings.set(_ENDPOINT_SETTING_PATH, self._endpoint)
             try:
                 self._manifest_path = discovery.publish_manifest(self._manifest)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -152,7 +161,12 @@ class _ServiceReadyServer(uvicorn.Server):
             carb.log_info(f"SERVICE_READY service=mcp host={self._host} port={self._port}")
 
     def remove_discovery_manifest(self) -> None:
-        """Remove this server's discovery record without deleting a newer instance's record."""
+        """Clear the endpoint setting and remove this server's discovery record, but not a newer instance's record."""
+        # Clear only once: on reload, MCPCore.shutdown() clears it before a new server can publish. The later cleanup
+        # in _run_mcp_server() must not clear the endpoint of that new server.
+        if self._endpoint is not None:
+            self._endpoint = None
+            carb.settings.get_settings().set(_ENDPOINT_SETTING_PATH, "")
         if self._manifest_path is None:
             return
         try:
@@ -170,6 +184,22 @@ class MCPCore:
     _server: _ServiceReadyServer | None = None
     _shutdown_task: asyncio.Task[None] | None = None
 
+    @staticmethod
+    def build_remix_tools(app: FastAPI) -> FastMCP:
+        """
+        Build the server whose tools are mounted under the `remix` namespace.
+
+        Args:
+            app: The Toolkit's REST app.
+
+        Returns:
+            A server with a tool for each REST route the curated route maps keep, except deprecated ones, plus the tools
+            that ask the running game.
+        """
+        server = FastMCP.from_fastapi(app, route_maps=[*_deprecated_route_maps(app), *_CURATED_ROUTE_MAPS])
+        add_runtime_tools(server)
+        return server
+
     @classmethod
     def initialize(cls, mcp: FastMCP) -> None:
         """Schedule MCP server initialization."""
@@ -181,6 +211,7 @@ class MCPCore:
         allow_range = settings.get_as_bool("/exts/lightspeed.trex.mcp.core/allow_port_range")
         log_level = settings.get("/exts/lightspeed.trex.mcp.core/log_level") or "warning"
         transport = settings.get("/exts/lightspeed.trex.mcp.core/transport") or _DEFAULT_TRANSPORT
+        sandboxed_code_mode = settings.get_as_bool("/exts/lightspeed.trex.mcp.core/sandboxed_code_mode")
 
         if transport not in _SUPPORTED_HTTP_TRANSPORTS:
             carb.log_warn(
@@ -189,7 +220,15 @@ class MCPCore:
             transport = _DEFAULT_TRANSPORT
 
         cls._initialization_task = asyncio.ensure_future(
-            cls._initialize_async(mcp, host, port, allow_range, log_level, transport=transport)
+            cls._initialize_async(
+                mcp,
+                host,
+                port,
+                allow_range,
+                log_level,
+                transport=transport,
+                sandboxed_code_mode=sandboxed_code_mode,
+            )
         )
 
     @classmethod
@@ -262,42 +301,47 @@ class MCPCore:
     @classmethod
     @omni.usd.handle_exception
     async def _initialize_async(
-        cls, mcp: FastMCP, host: str, port: int, allow_range: bool, log_level: str, transport: str
+        cls,
+        mcp: FastMCP,
+        host: str,
+        port: int,
+        allow_range: bool,
+        log_level: str,
+        transport: str,
+        sandboxed_code_mode: bool = False,
     ) -> None:
         """Initialize the configured MCP server asynchronously."""
         loop = asyncio.get_event_loop()
         endpoint_host = _format_endpoint_host(host)
         endpoint_path = "/mcp/" if transport == "streamable-http" else "/sse"
         with concurrent.futures.ThreadPoolExecutor() as pool:
-            # Mount the REST API MCP server
-            app = main.get_app()
-            rest_api_mcp = await loop.run_in_executor(
-                pool,
-                partial(
-                    FastMCP.from_fastapi,
-                    app,
-                    route_maps=_CURATED_ROUTE_MAPS,
-                    mcp_component_fn=_describe_tool,
-                ),
-            )
-            mcp.mount(rest_api_mcp, namespace="remix")
+            # Mount the Remix tools: the REST routes and the runtime tools
+            remix_mcp = await loop.run_in_executor(pool, partial(cls.build_remix_tools, main.get_app()))
+            mcp.mount(remix_mcp, namespace="remix")
+            stop_sandbox = None
+            if sandboxed_code_mode:
+                stop_sandbox = enable_code_mode(mcp)
 
             ports = [port]
             if allow_range:
                 ports.extend(candidate for candidate in _FALLBACK_PORT_RANGE if candidate != port)
-            for attempt, candidate_port in enumerate(ports):
-                try:
-                    # Run the MCP server with the configured transport, host, and port
-                    await cls._run_mcp_server(mcp, host, candidate_port, log_level, transport)
-                    break
-                except (OSError, SystemExit) as exc:
-                    if attempt == len(ports) - 1:
-                        carb.log_error(f"MCP server failed to start on {host}; exhausted ports {ports}: {exc}")
-                        return
+            try:
+                for attempt, candidate_port in enumerate(ports):
+                    try:
+                        # Run the MCP server with the configured transport, host, and port
+                        await cls._run_mcp_server(mcp, host, candidate_port, log_level, transport)
+                        break
+                    except (OSError, SystemExit) as exc:
+                        if attempt == len(ports) - 1:
+                            carb.log_error(f"MCP server failed to start on {host}; exhausted ports {ports}: {exc}")
+                            return
 
-                    next_port = ports[attempt + 1]
-                    carb.log_warn(
-                        f"MCP_PORT_FALLBACK requested_port={candidate_port} selected_port={next_port} "
-                        f"endpoint=http://{endpoint_host}:{next_port}{endpoint_path}; retrying after bind failure"
-                    )
-                    carb.settings.get_settings().set(_PORT_SETTING_PATH, next_port)
+                        next_port = ports[attempt + 1]
+                        carb.log_warn(
+                            f"MCP_PORT_FALLBACK requested_port={candidate_port} selected_port={next_port} "
+                            f"endpoint=http://{endpoint_host}:{next_port}{endpoint_path}; retrying after bind failure"
+                        )
+                        carb.settings.get_settings().set(_PORT_SETTING_PATH, next_port)
+            finally:
+                if stop_sandbox is not None:
+                    await stop_sandbox()

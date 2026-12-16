@@ -42,7 +42,7 @@ from lightspeed.trex.asset_pipeline.core.jobs.reference_apply import (
 from lightspeed.trex.asset_pipeline.core.metadata import capture_metadata_receipt
 from lightspeed.trex.asset_pipeline.core.worker import run_in_worker_thread
 from lightspeed.trex.asset_replacements.core.shared import Setup
-from lightspeed.trex.texture_replacements.core.shared import TextureReplacementsCore
+from lightspeed.trex.material_replacements.core.shared import MaterialReplacementsCore
 from omni.flux.asset_importer.core.data_models import TextureTypes
 from omni.flux.job_queue.core.apply_handler_base import ApplyHandler
 from omni.flux.job_queue.core.enums import ApplyOperation, ApplyPolicy
@@ -251,7 +251,7 @@ def _texture_state(target_layer: Sdf.Layer, receipt: ComfyUIApplyReceipt) -> str
 def _replace_textures(context_name: str, target_layer: Sdf.Layer, replacements: tuple[tuple[str, str], ...]) -> None:
     """Author processed textures on the submitted edit layer."""
     if replacements:
-        TextureReplacementsCore(context_name).replace_textures(
+        MaterialReplacementsCore(context_name).replace_textures(
             list(replacements),
             force=False,
             target_layer=target_layer,
@@ -263,7 +263,7 @@ def _restore_textures(context_name: str, target_layer: Sdf.Layer, receipt: Comfy
     if not receipt.original_authored_values:
         return
     current = _read_texture_values(target_layer, (path for path, _ in receipt.original_authored_values))
-    TextureReplacementsCore(context_name).replace_textures(
+    MaterialReplacementsCore(context_name).replace_textures(
         list(receipt.original_authored_values),
         force=True,
         target_layer=target_layer,

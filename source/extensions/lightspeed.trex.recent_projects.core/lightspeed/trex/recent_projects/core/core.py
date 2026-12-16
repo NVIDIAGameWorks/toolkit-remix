@@ -44,8 +44,17 @@ from lightspeed.trex.utils.common.asset_utils import is_layer_from_capture
 from omni.flux.utils.common.omni_url import OmniUrl
 from pxr import Sdf, Tf
 
+from .data_models import ProjectInfoModel, RecentProjectsResponseModel
+
 VALIDATION_CACHE_KEY = "validation"
 VALIDATION_CACHE_SCHEMA = 2
+
+_RECENT_LIMIT = 41
+
+
+def _text_or_none(value: object) -> str | None:
+    """A recent entry's game or capture as text, or None when the file holds something else there."""
+    return value if isinstance(value, str) else None
 
 
 class UsdFileSignature(Enum):
@@ -73,6 +82,23 @@ class UsdFileSignature(Enum):
 
 
 class RecentProjectsCore:
+    # DATA MODEL FUNCTIONS
+
+    def get_recent_projects_with_data_models(self) -> RecentProjectsResponseModel:
+        """The projects opened most recently, newest first, leaving out project files it cannot find or check."""
+        return RecentProjectsResponseModel(
+            projects=[
+                ProjectInfoModel(
+                    path=path, game=_text_or_none(entry.get("game")), capture=_text_or_none(entry.get("capture"))
+                )
+                for path, entry in reversed(self.get_recent_file_data().items())
+                # Unlike `Path.is_file`, answers False for a file it is denied access to.
+                if os.path.isfile(path)
+            ]
+        )
+
+    # TRADITIONAL FUNCTIONS
+
     def __get_recent_dir(self) -> str:
         """Return the file"""
         token = carb.tokens.get_tokens_interface()
@@ -116,11 +142,8 @@ class RecentProjectsCore:
         if path in current_data:
             del current_data[path]
         current_data[path] = {"game": game, "capture": capture}
-        result = {}
-        for i, (item_path, item_data) in enumerate(current_data.items()):
-            result[item_path] = item_data
-            if i == 40:
-                break
+        # Newest last: keep the newest entries.
+        result = dict(list(current_data.items())[-_RECENT_LIMIT:])
         if save:
             self.save_recent_file(result)
         return result

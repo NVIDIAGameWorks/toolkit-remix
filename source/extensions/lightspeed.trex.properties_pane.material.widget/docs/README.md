@@ -32,6 +32,10 @@ Selection changes, dismissal, hiding, and destruction cancel pending menu work.
 Retired menus hide immediately and release their widgets on the next UI update, after active callbacks finish.
 Material labels and MDL paths remain available before the menu opens.
 
+The menu's Create Material Override, Remove Material Override, and Convert actions call the matching
+`lightspeed.trex.material_replacements.core.shared` `MaterialReplacementsCore` methods, so the REST routes run the same
+actions as the menu.
+
 ## Usage
 
 See [Texture Transform](../../../../docs/howto/learning-materials.md#texture-transform) for material controls and

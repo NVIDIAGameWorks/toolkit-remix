@@ -21,14 +21,16 @@
 
 import json
 import re
-from copy import deepcopy
 
 import fastmcp
 import omni.kit.test
 from fastmcp.exceptions import ToolError
-from lightspeed.trex.mcp.core.mcp import _CURATED_ROUTE_MAPS, _describe_tool
+from lightspeed.trex.mcp.core import MCPCoreExtension, get_mcp_instance
+from lightspeed.trex.mcp.core.mcp import MCPCore
 from omni.flux.utils.tests.context_managers import open_test_project
 from omni.services.core import main
+
+from .helpers import remix_tools, skills_dir
 
 # Prefixes a capability serves. A new one is expected and fine; what the tests below assert is that
 # the manifest matches the spec, not that this tuple is complete.
@@ -37,17 +39,23 @@ _CAPABILITY_PREFIXES = ("/stagecraft/", "/ingestcraft/")
 # fastmcp names a tool after the route's operationId, and `mount` prepends the namespace.
 _TOOL_NAMESPACE = "remix_"
 
+# The tools that ask the running game instead of a route, so the spec does not list them.
+_RUNTIME_TOOLS = frozenset({"get_meshes_in_view"})
+
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "options", "head", "trace"})
 
 
-def _operation_ids(spec: dict, *, under_capability: bool) -> set[str]:
-    """Every operationId the live app declares, split by whether it belongs to a capability."""
+def _operation_ids(spec: dict, *, under_capability: bool, deprecated: bool | None = None) -> set[str]:
+    """Every operationId the live app declares, split by whether it belongs to a capability, and by whether it is
+    deprecated when `deprecated` is given."""
     found = set()
     for path, path_item in spec["paths"].items():
         if path.startswith(_CAPABILITY_PREFIXES) is not under_capability:
             continue
         for method, operation in path_item.items():
-            if method.lower() in _HTTP_METHODS and "operationId" in operation:
+            if method.lower() not in _HTTP_METHODS or "operationId" not in operation:
+                continue
+            if deprecated is None or bool(operation.get("deprecated")) is deprecated:
                 found.add(operation["operationId"])
     return found
 
@@ -57,22 +65,11 @@ class TestMCPManifest(omni.kit.test.AsyncTestCase):
         # from_fastapi walks the app's OpenAPI spec, so this is the conversion MCPCore runs at
         # startup, against the routers this test app actually mounted.
         self.spec = main.get_app().openapi()
-        self.original_spec = deepcopy(self.spec)
-        plain = fastmcp.FastMCP.from_fastapi(main.get_app(), route_maps=_CURATED_ROUTE_MAPS)
-        self.original_manifest = {
-            tool.name: tool.to_mcp_tool().model_dump(mode="json") for tool in await plain.list_tools()
-        }
-        rest_api_mcp = fastmcp.FastMCP.from_fastapi(
-            main.get_app(), route_maps=_CURATED_ROUTE_MAPS, mcp_component_fn=_describe_tool
-        )
-        self.mcp = fastmcp.FastMCP("test")
-        self.mcp.mount(rest_api_mcp, namespace="remix")
+        self.mcp = remix_tools()
 
     async def tearDown(self):
         self.mcp = None
         self.spec = None
-        self.original_manifest = None
-        self.original_spec = None
 
     async def __tool_operation_ids(self) -> set[str]:
         return {tool.name.removeprefix(_TOOL_NAMESPACE) for tool in await self.mcp.list_tools()}
@@ -81,44 +78,41 @@ class TestMCPManifest(omni.kit.test.AsyncTestCase):
         # Both directions, derived from the running app: a dropped operation and a leaked one
         # are the same assertion, and neither can be papered over by updating a fixture.
         # Arrange
-        expected = _operation_ids(self.spec, under_capability=True)
+        expected = _operation_ids(self.spec, under_capability=True, deprecated=False)
 
         # Act
         served = await self.__tool_operation_ids()
 
         # Assert
         self.assertTrue(expected, "the test app mounted no capability routes to check against")
-        self.assertEqual(served, expected)
+        self.assertEqual(served, expected | _RUNTIME_TOOLS)
 
-    async def test_described_manifest_changes_only_descriptions(self):
-        """Keep every tool and schema fastmcp builds from the real app; only extend the descriptions."""
-        manifest = {
-            name: tool.to_mcp_tool(name=name).model_dump(mode="json")
-            for tool in await self.mcp.list_tools()
-            for name in (tool.name.removeprefix(_TOOL_NAMESPACE),)
-        }
-        before_chars = len(json.dumps(self.original_manifest, sort_keys=True))
-        after_chars = len(json.dumps(manifest, sort_keys=True))
-        print(f"MCP manifest JSON: {before_chars} -> {after_chars} characters ({after_chars - before_chars} added)")
-        self.assertEqual(set(manifest), set(self.original_manifest))
-        for name, tool in manifest.items():
-            original = self.original_manifest[name]
-            self.assertTrue(tool["description"].startswith(original["description"]), name)
-            self.assertEqual(
-                {key: value for key, value in tool.items() if key != "description"},
-                {key: value for key, value in original.items() if key != "description"},
-            )
-        self.assertEqual(self.spec, self.original_spec)
-
-    async def test_update_ingestion_schema_manifest_exposes_request_fields(self):
-        """Advertise required JSON fields and progress without unresolved schema references."""
+    async def test_import_tool_advertises_required_items_and_optional_output_directory(self):
+        """Expose the import request body as tool arguments."""
+        # List the tools through an MCP client and find the asset import operation.
         async with fastmcp.Client(self.mcp) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
-        schema = tools["remix_update_ingestion_schema"].input_schema
-        self.assertEqual(set(schema["required"]), {"name", "context_plugin", "check_plugins"})
-        self.assertIn("progress", schema["properties"])
-        self.assertIn("queue_id", schema["properties"])
-        self.assertNotIn("#/", json.dumps(schema))
+        # Clients must supply a list of items, but can use the default destination.
+        schema = tools["remix_import_assets"].input_schema
+        self.assertEqual(set(schema["required"]), {"items"})
+        self.assertIn("output_directory", schema["properties"])
+
+    async def test_get_job_tool_advertises_required_job_id_and_optional_wait_seconds(self):
+        """Expose the job ID and wait time to MCP clients that follow jobs."""
+        # List the tools through an MCP client and find the job status operation.
+        async with fastmcp.Client(self.mcp) as client:
+            tools = {tool.name: tool for tool in await client.list_tools()}
+        # Clients must give the job ID but can omit the wait time for an immediate read.
+        schema = tools["remix_get_job"].input_schema
+        self.assertEqual(set(schema["required"]), {"job_id"})
+        self.assertIn("wait_seconds", schema["properties"])
+
+    async def test_import_tool_without_items_reports_http_422(self):
+        """Report the REST validation error when the import list is absent."""
+        # Supply a destination but omit items. The request must fail before a job can enter the queue.
+        async with fastmcp.Client(self.mcp) as client:
+            with self.assertRaisesRegex(ToolError, r"HTTP error 422\b.*'items'"):
+                await client.call_tool("remix_import_assets", {"output_directory": "."})
 
     async def test_every_tool_schema_resolves_its_own_refs(self):
         """Keep every `$ref` inside the tool schema that uses it (GitHub rtx-remix#1097)."""
@@ -149,12 +143,6 @@ class TestMCPManifest(omni.kit.test.AsyncTestCase):
         # Assert
         self.assertTrue(result.structured_content["layers"])
 
-    async def test_update_ingestion_schema_without_body_rejects_call(self):
-        """Reject a missing body and report the service's validation failure to the client."""
-        async with fastmcp.Client(self.mcp) as client:
-            with self.assertRaisesRegex(ToolError, "422"):
-                await client.call_tool("remix_update_ingestion_schema", {"queue_id": "mcp-body-regression"})
-
     async def test_no_operation_outside_a_capability_reaches_the_manifest(self):
         # Same guarantee as above, stated so the failure names the leak. These are the transport's
         # health, readiness and asyncapi endpoints: useless to a model, and their arrival is silent.
@@ -166,6 +154,30 @@ class TestMCPManifest(omni.kit.test.AsyncTestCase):
 
         # Assert
         self.assertEqual(served & outside, set())
+
+    async def test_no_deprecated_operation_reaches_the_manifest(self):
+        # A deprecated route stays for REST clients; agents only get the route that replaces it.
+        # Arrange
+        deprecated = _operation_ids(self.spec, under_capability=True, deprecated=True)
+
+        # Act
+        served = await self.__tool_operation_ids()
+
+        # Assert
+        self.assertTrue(deprecated, "the test app mounted no deprecated routes to check against")
+        # Version 2.0 endpoints replace these; the older versions stay for REST clients, renamed with their version.
+        # The IngestCraft schema route has no replacement and stays only for the IngestCraft window.
+        self.assertLessEqual(
+            {
+                "override_textures_v1_0",
+                "set_selection_in_path_v1_0",
+                "ingest_model_asset_v1_0",
+                "ingest_material_asset_v1_0",
+                "update_ingestion_schema",
+            },
+            deprecated,
+        )
+        self.assertEqual(served & deprecated, set())
 
     async def test_read_operations_are_tools_rather_than_resources(self):
         # A model cannot call a resource, so every capability GET must be served as a tool.
@@ -184,3 +196,52 @@ class TestMCPManifest(omni.kit.test.AsyncTestCase):
         # Assert
         self.assertTrue(reads, "the test app mounted no GET routes to check against")
         self.assertEqual(reads - served, set(), "GET operations missing from the tool manifest")
+
+    async def test_the_skills_name_only_tools_the_server_lists(self):
+        """A model calls the tools a skill names, so a name the server does not list fails its first call."""
+        # Arrange
+        named = {}
+        for skill in sorted(path for path in skills_dir().iterdir() if (path / "SKILL.md").is_file()):
+            evals = skill / "evals"
+            files = [skill / "SKILL.md", *(skill / "references").glob("*.md"), evals / "EVAL.md", evals / "evals.json"]
+            named[skill.name] = {
+                name
+                for file in files
+                if file.is_file()
+                for name in re.findall(r"\bremix_\w+", file.read_text(encoding="utf-8"))
+            }
+
+        # Act
+        listed = {tool.name for tool in await remix_tools().list_tools()}
+
+        # Assert
+        self.assertIn("rtx-remix-modding", named, "the build links in no modding skill to check")
+        for skill, names in named.items():
+            with self.subTest(skill=skill):
+                self.assertTrue(names, f"{skill} names no tool to check")
+                self.assertEqual(names - listed, set())
+
+    async def test_a_client_receives_server_instructions_that_name_only_tools_the_server_lists(self):
+        """A connecting client's model reads the server instructions and calls the tools they name."""
+        # Start the extension as Kit does. It keeps the server the app started, or starts one when an earlier test
+        # stopped it; only a server started here is stopped afterwards.
+        started_here = get_mcp_instance() is None
+        extension = MCPCoreExtension()
+        extension.on_startup("lightspeed.trex.mcp.core")
+        try:
+            # A client that connects to that server receives non-empty instructions.
+            async with fastmcp.Client(get_mcp_instance()) as client:
+                instructions = client.instructions
+            self.assertTrue(instructions, "the server sent no instructions")
+
+            # Every `remix_*` tool the instructions name is one the server lists, so a call to it can succeed.
+            named = set(re.findall(r"\bremix_\w+", instructions))
+            listed = {tool.name for tool in await remix_tools().list_tools()}
+            self.assertTrue(named, "the server instructions name no tool to check")
+            self.assertEqual(named - listed, set())
+        finally:
+            if started_here:
+                extension.on_shutdown()
+                shutdown_task = MCPCore.shutdown()
+                if shutdown_task is not None:
+                    await shutdown_task

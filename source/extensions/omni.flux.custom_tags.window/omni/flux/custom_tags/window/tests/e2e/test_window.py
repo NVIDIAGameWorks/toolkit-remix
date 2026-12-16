@@ -305,8 +305,8 @@ class TestEditCustomTagsWindow(AsyncTestCase):
 
             # Test apply and cancel
             with (
-                patch.object(CustomTagsCore, "add_tag_to_prim") as add_tag_mock,
-                patch.object(CustomTagsCore, "remove_tag_from_prim") as remove_tag_mock,
+                patch.object(CustomTagsCore, "add_prims_to_tag") as add_tag_mock,
+                patch.object(CustomTagsCore, "remove_prims_from_tag") as remove_tag_mock,
                 patch.object(CustomTagsCore, "rename_tag") as rename_tag_mock,
                 patch.object(CustomTagsCore, "delete_tags") as delete_tags_mock,
                 patch.object(CustomTagsCore, "create_tag") as create_tag_mock,
@@ -330,8 +330,10 @@ class TestEditCustomTagsWindow(AsyncTestCase):
 
             # If we are applying the changes, assert the commands are called correctly,
             # otherwise make sure no commands are executed
-            self.assertEqual(add_tag_mock.call_count, 12 if apply_changes else 0)
-            self.assertEqual(remove_tag_mock.call_count, 4 if apply_changes else 0)
+            self.assertEqual(add_tag_mock.call_count, 3 if apply_changes else 0)
+            self.assertEqual(remove_tag_mock.call_count, 1 if apply_changes else 0)
+            for batch in add_tag_mock.call_args_list + remove_tag_mock.call_args_list:
+                self.assertEqual(batch.args[0], prims)
             self.assertEqual(rename_tag_mock.call_count, 1 if apply_changes else 0)
             self.assertEqual(delete_tags_mock.call_count, 1 if apply_changes else 0)
             self.assertEqual(create_tag_mock.call_count, 1 if apply_changes else 0)

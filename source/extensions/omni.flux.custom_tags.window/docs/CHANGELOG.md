@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.1.6]
+### Changed
+- Apply adds or removes each tag's prims in one call instead of one call per prim
+
 ## [1.1.5]
 ### Changed
 - Updated extension metadata for Kit SDK 110 compatibility.
