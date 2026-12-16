@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from omni import ui
-from omni.flux.utils.widget.usd.prims.string_field import UsdPrimNameField as _UsdPrimNameField
+from omni.flux.prim_name.widget import UsdPrimNameField as _UsdPrimNameField
 from pydantic import Field
 
 from .base import StageManagerUSDTreeDelegate as _StageManagerUSDTreeDelegate
@@ -29,7 +29,7 @@ from .base import StageManagerUSDTreeModel as _StageManagerUSDTreeModel
 from .base import StageManagerUSDTreePlugin as _StageManagerUSDTreePlugin
 
 if TYPE_CHECKING:
-    from pxr import Usd
+    from pxr import Sdf, Usd
 
 
 class VirtualGroupsItem(_StageManagerUSDTreeItem):
@@ -49,21 +49,23 @@ class VirtualGroupsItem(_StageManagerUSDTreeItem):
         display_name: The name to display in the Tree
         data: The USD Prim this item represents (None for pure virtual grouping nodes)
         tooltip: The tooltip to display when hovering an item in the TreeView
-        display_name_ancestor: A string to prepend to the display name with
         is_virtual: Whether this is a virtual grouping node. If None, inferred from
             whether data is None.
+        name_path: The path of the prim that the name field shows, when it is not the path of data.
     """
 
     def __init__(
         self,
         *args,
         is_virtual: bool | None = None,
+        name_path: Sdf.Path | None = None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
         # NOTE: is_virtual is a tri-state where if data is not provided object is always virtual
         # but it can also be forced
         self._is_virtual = (self.data is None) if (is_virtual is None) else is_virtual
+        self._name_path = name_path
 
     @property
     def default_attr(self) -> dict[str, None]:
@@ -71,6 +73,7 @@ class VirtualGroupsItem(_StageManagerUSDTreeItem):
         default_attr.update(
             {
                 "_is_virtual": None,
+                "_name_path": None,
             }
         )
         return default_attr
@@ -79,16 +82,19 @@ class VirtualGroupsItem(_StageManagerUSDTreeItem):
     def is_virtual(self) -> bool:
         return self._is_virtual
 
-    def display_text_fn(self, prim: Usd.Prim) -> str:
-        """Get display text for the prim. Returns display_name if virtual, otherwise prim.GetName()."""
-        if self.is_virtual:
-            return self.display_name
-        return prim.GetName()
+    @property
+    def name_path(self) -> Sdf.Path | None:
+        return self._name_path
 
-    def build_widget(self):
+    def build_widget(self, context_name: str = ""):
+        """Build the label of a group row, or the name field of a prim row.
+
+        Args:
+            context_name: The name of the USD context that holds the stage of the item.
+        """
         with ui.HStack(spacing=ui.Pixel(2), height=0):
             # Determine if editing should be enabled (only for leaf nodes)
-            if not self.data and self.is_virtual:
+            if not self.data:
                 with ui.VStack(height=ui.Pixel(24)):
                     ui.Spacer(height=4)
                     ui.Label(self.display_name, width=0, tooltip=self._tooltip)
@@ -96,15 +102,17 @@ class VirtualGroupsItem(_StageManagerUSDTreeItem):
                 ui.Spacer()
                 return
 
-            self._nickname_field = _UsdPrimNameField(
-                prim=self._data,
-                display_text_fn=self.display_text_fn,
-                editable_check_fn=self.is_prim_editable,
-                field_id=self.show_nickname_key,
-                show_display_name_ancestor=bool(self._display_name_ancestor),
+            _UsdPrimNameField(
+                prim_path=self.name_path or self._data.GetPath(),
+                context_name=context_name,
+                identifier="nickname_field",
+                enabled=self.is_prim_editable(self._data),
+                prefix_depth=self.prefix_depth,
             )
 
-            ui.Spacer()
+            # A leaf row has no spacer: the field elides its name at its own width, so it must fill the row.
+            if self.is_virtual:
+                ui.Spacer()
 
     def is_prim_editable(self, prim: Usd.Prim) -> bool:
         if self.is_virtual:

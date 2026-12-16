@@ -24,7 +24,6 @@ import re
 import typing
 from collections.abc import Callable
 
-import carb.settings
 import omni.kit.app
 import omni.kit.clipboard
 import omni.ui as ui
@@ -37,13 +36,11 @@ from lightspeed.trex.utils.common.prim_utils import (
     get_transferable_reference_specs as _get_transferable_reference_specs,
 )
 from lightspeed.trex.utils.widget.dialogs import confirm_remove_prim_overrides as _confirm_remove_prim_overrides
+from omni.flux.prim_name.widget import UsdPrimNameField as _UsdPrimNameField
 from omni.flux.utils.common import Event as _Event
 from omni.flux.utils.common import EventSubscription as _EventSubscription
 from omni.flux.utils.common import deferred_destroy_tasks as _deferred_destroy_tasks
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
-from omni.flux.utils.widget.color import hex_to_color as _hex_to_color
-from omni.flux.utils.widget.gradient import create_gradient as _create_gradient
-from omni.flux.utils.widget.usd.prims.string_field import UsdPrimNameField as _UsdPrimNameField
 
 from .model import HEADER_DICT
 from .model import AnyItemType as _AnyItemType
@@ -64,7 +61,6 @@ class Delegate(ui.AbstractItemDelegate):
     """Delegate of the action lister"""
 
     DEFAULT_IMAGE_ICON_SIZE = 24
-    NICKNAME_SETTINGS_KEY = "SelectionTreeNicknameFields"
     _ICON_SIZE = ui.Pixel(16)
     _SPACING_MD = ui.Pixel(8)
 
@@ -77,16 +73,8 @@ class Delegate(ui.AbstractItemDelegate):
         super().__init__()
 
         self._default_attr = {
-            "_path_scroll_frames": None,
-            "_zstack_scroll": None,
-            "_gradient_image_provider": None,
-            "_gradient_image_with_provider": None,
-            "_gradient_array": None,
-            "_gradient_array_hovered": None,
-            "_gradient_array_selected": None,
             "_primary_selection": None,
             "_secondary_selection": None,
-            "_hovered_items": None,
             "_background_rectangle": None,
             "_context_name": None,
             "_layer_manager": None,
@@ -96,69 +84,13 @@ class Delegate(ui.AbstractItemDelegate):
         for attr, value in self._default_attr.items():
             setattr(self, attr, value)
 
-        self.__refresh_gradient_color_task = None
         self._primary_selection = []
         self._secondary_selection = []
-        self._hovered_items = {}
         self._background_rectangle = {}
-
-        self._path_scroll_frames = {}
-        self._zstack_scroll = {}
-        self._gradient_image_provider = {}
-        self._gradient_image_with_provider = {}
-        self._tree_model = None
         self._context_name = context_name
         self._layer_manager = _LayerManagerCore(context_name)
         self._valid_transfer_layer_identifiers = None
         self._clear_valid_transfer_layer_identifiers_task = None
-        self.__item_is_pressed = False
-
-        # gradient
-        style = ui.Style.get_instance()
-        self.__gradient_color1 = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient"]["background_color"]
-        )
-        self.__gradient_color2 = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient"]["background_gradient_color"]
-        )
-        self.__gradient_color1_hovered = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient_hovered"]["background_color"]
-        )
-        self.__gradient_color2_hovered = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient_hovered"]["background_gradient_color"]
-        )
-        self.__gradient_color1_selected = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient_selected"]["background_color"]
-        )
-        self.__gradient_color2_selected = _hex_to_color(
-            style.default["ImageWithProvider::SelectionGradient_selected"]["background_gradient_color"]
-        )
-        self.__gradient_width = 48
-        self.__gradient_height = 1
-        self._gradient_array = _create_gradient(
-            self.__gradient_width,
-            self.__gradient_height,
-            self.__gradient_color1,
-            self.__gradient_color2,
-            (True, True, True, True),
-        )
-        self._gradient_array_list = self._gradient_array.ravel().tolist()
-        self._gradient_array_hovered = _create_gradient(
-            self.__gradient_width,
-            self.__gradient_height,
-            self.__gradient_color1_hovered,
-            self.__gradient_color2_hovered,
-            (True, True, True, True),
-        )
-        self._gradient_array_hovered_list = self._gradient_array_hovered.ravel().tolist()
-        self._gradient_array_selected = _create_gradient(
-            self.__gradient_width,
-            self.__gradient_height,
-            self.__gradient_color1_selected,
-            self.__gradient_color2_selected,
-            (True, True, True, True),
-        )
-        self._gradient_array_selected_list = self._gradient_array_selected.ravel().tolist()
 
         # Populated during a right click event within `_show_copy_menu` to avoid garbage collection
         self._context_menu: ui.Menu | None = None
@@ -173,8 +105,6 @@ class Delegate(ui.AbstractItemDelegate):
         self.__on_transfer_prim = _Event()
 
         self._asset_core = _AssetReplacementsCoreSetup(context_name)
-
-        self._settings = carb.settings.get_settings()
 
     def _duplicate_reference(self, item: _ItemReferenceFile):
         """Call the event object that has the list of functions"""
@@ -265,14 +195,7 @@ class Delegate(ui.AbstractItemDelegate):
     def reset(self):
         self._primary_selection = []
         self._secondary_selection = []
-        self._hovered_items = {}
-
-        self._path_scroll_frames = {}
-        self._zstack_scroll = {}
-        self._gradient_image_provider = {}
-        self._gradient_image_with_provider = {}
         self._background_rectangle = {}
-        self._tree_model = None
         self._valid_transfer_layer_identifiers = None
 
         self._context_menu = None
@@ -320,9 +243,6 @@ class Delegate(ui.AbstractItemDelegate):
         if isinstance(item, _ItemInstancesGroup):
             return f"{item.parent.path}/__instances__"
         return None
-
-    def get_path_scroll_frames(self):
-        return self._path_scroll_frames
 
     def __generate_tool_tip(self, item: _AnyItemType) -> str:
         if isinstance(item, _ItemAsset):
@@ -421,7 +341,6 @@ class Delegate(ui.AbstractItemDelegate):
         """Create a widget per item"""
         if item is None:
             return
-        self._tree_model = model
         if column_id == 0:
             with ui.HStack(mouse_hovered_fn=lambda hovered: self._on_item_hovered(hovered, item)):
                 with ui.ZStack():
@@ -481,128 +400,66 @@ class Delegate(ui.AbstractItemDelegate):
                         ui.Spacer(height=0, width=ui.Pixel(8))
                         with ui.HStack():
                             tooltip = self.__generate_tool_tip(item)
-                            with ui.HStack(
+                            with ui.ZStack(
+                                height=ui.Pixel(self.DEFAULT_IMAGE_ICON_SIZE),
                                 mouse_pressed_fn=lambda x, y, b, m: self._on_item_mouse_pressed(b, item),
-                                mouse_released_fn=lambda x, y, b, m: self._on_item_mouse_released(b, item),
-                                tooltip=tooltip,
-                                mouse_double_clicked_fn=lambda x, y, b, m: self._on_item_mouse_double_clicked(b, item),
                             ):
-                                with ui.Frame(
-                                    height=0,
-                                    separate_window=True,  # to be able to select
-                                ):
-                                    self._zstack_scroll = ui.ZStack()
-                                    with self._zstack_scroll:
-                                        self._path_scroll_frames[id(item)] = ui.ScrollingFrame(
-                                            name="TreePanelBackground",
-                                            height=ui.Pixel(self.DEFAULT_IMAGE_ICON_SIZE),
-                                            # width=ui.Percent(90),
-                                            vertical_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-                                            horizontal_scrollbar_policy=ui.ScrollBarPolicy.SCROLLBAR_ALWAYS_OFF,
-                                            scroll_y_max=0,
+                                # A parent tooltip hides the tooltips of its children. Put the row tooltip
+                                # behind the name so that the name field shows its own tooltips.
+                                ui.Rectangle(name="TransparentBackground", identifier="item_row", tooltip=tooltip)
+                                with ui.Frame(horizontal_clipping=True):
+                                    if isinstance(item, _ItemAsset):
+                                        _UsdPrimNameField(
+                                            prim_path=item.prim.GetPath(),
+                                            context_name=self._context_name,
+                                            identifier="item_asset",
                                         )
-                                        with self._path_scroll_frames[id(item)]:
-                                            with ui.HStack():
-                                                # NOTE: Unlike its USDTreeItem stage manager counterpart,
-                                                # the selection tree uses a lower-level TreeItemBase class.
-                                                # We have not standardized display name as part of the TreeItem class,
-                                                # which means the stable hashing implementation found in UsdTreeView
-                                                # is not available to TreeItemBase. Prim path is used instead.
-                                                nickname_field = None
-                                                if isinstance(item, _ItemAsset):
-                                                    nickname_field = _UsdPrimNameField(
-                                                        prim=item.prim,
-                                                        identifier="item_asset",
-                                                        field_id=f"{self.NICKNAME_SETTINGS_KEY}_{item.prim.GetPath()}",
-                                                    )
-
-                                                elif isinstance(item, (_ItemReferenceFile, _ItemPrim)):
-                                                    nickname_field = _UsdPrimNameField(
-                                                        prim=item.prim,
-                                                        identifier="item_prim",
-                                                        field_id=f"{self.NICKNAME_SETTINGS_KEY}_{item.prim.GetPath()}",
-                                                        display_text_fn=lambda p: os.path.basename(item.path),
-                                                        tooltip_fn=lambda p: str(item.path),
-                                                    )
-
-                                                elif isinstance(
-                                                    item, (_ItemAddNewReferenceFileMesh, _ItemAddNewLiveLight)
-                                                ):
-                                                    ui.Label(
-                                                        item.display,
-                                                        name="PropertiesPaneSelectionTreeItem60",
-                                                        identifier="item_add_button",
-                                                    )
-                                                elif isinstance(item, (_ItemInstancesGroup, _ItemLiveLightGroup)):
-                                                    ui.Label(
-                                                        item.display,
-                                                        name="PropertiesPaneSectionTreeItem",
-                                                        identifier="item_group",
-                                                    )
-                                                elif isinstance(item, _ItemInstance):
-                                                    nickname_field = _UsdPrimNameField(
-                                                        prim=item.prim,
-                                                        identifier="item_instance",
-                                                        field_id=f"{self.NICKNAME_SETTINGS_KEY}_{item.prim.GetPath()}",
-                                                        display_text_fn=lambda p, _item=item: os.path.basename(
-                                                            _item.path
-                                                        ),
-                                                        tooltip_fn=lambda p: str(item.path),
-                                                    )
-                                                # NOTE: lets overload the field to the item
-                                                if nickname_field:
-                                                    item.field = nickname_field
-
-                                                ui.Spacer(
-                                                    height=0, width=ui.Pixel(self.__gradient_width / 2)
-                                                )  # because of gradiant
-                                        with ui.HStack():
-                                            ui.Spacer()
-                                            with ui.Frame(
-                                                separate_window=True,
-                                                width=ui.Pixel(self.__gradient_width),
-                                            ):
-                                                # add gradient
-                                                self._gradient_image_provider[id(item)] = ui.ByteImageProvider()
-                                                self._gradient_image_with_provider[id(item)] = ui.ImageWithProvider(
-                                                    self._gradient_image_provider[id(item)],
-                                                    height=self.DEFAULT_IMAGE_ICON_SIZE,
-                                                    fill_policy=ui.IwpFillPolicy.IWP_STRETCH,
-                                                    name="HeaderNvidiaBackground",
-                                                )
-                                                self.__do_refresh_gradient_color(item)
+                                    elif isinstance(item, _ItemPrim):
+                                        _UsdPrimNameField(
+                                            prim_path=item.prim.GetPath(),
+                                            context_name=self._context_name,
+                                            identifier="item_prim",
+                                        )
+                                    elif isinstance(item, _ItemReferenceFile):
+                                        # The row shows the referenced file, not the prim name.
+                                        asset_path = item.path
+                                        _UsdPrimNameField(
+                                            prim_path=item.prim.GetPath(),
+                                            context_name=self._context_name,
+                                            identifier="item_prim",
+                                            display_text_fn=lambda _prim_path: os.path.basename(asset_path),
+                                        )
+                                    elif isinstance(item, (_ItemAddNewReferenceFileMesh, _ItemAddNewLiveLight)):
+                                        ui.Label(
+                                            item.display,
+                                            name="PropertiesPaneSelectionTreeItem60",
+                                            identifier="item_add_button",
+                                        )
+                                    elif isinstance(item, (_ItemInstancesGroup, _ItemLiveLightGroup)):
+                                        ui.Label(
+                                            item.display,
+                                            name="PropertiesPaneSectionTreeItem",
+                                            identifier="item_group",
+                                        )
+                                    elif isinstance(item, _ItemInstance):
+                                        _UsdPrimNameField(
+                                            prim_path=item.prim.GetPath(),
+                                            context_name=self._context_name,
+                                            identifier="item_instance",
+                                        )
                             if isinstance(item, _ItemAsset):
-                                ui.Spacer(height=0, width=ui.Pixel(8))
-                                with ui.HStack(width=0, spacing=ui.Pixel(4)):
-                                    with ui.VStack(
-                                        width=ui.Pixel(16),
-                                        content_clipping=True,
-                                    ):
-                                        ui.Spacer(width=0)
-                                        ui.Image(
-                                            "",
-                                            height=ui.Pixel(16),
-                                            name="Restore",
-                                            tooltip="Revert all modifications",
-                                            mouse_released_fn=lambda x, y, b, m: self._on_reset_mouse_released(b, item),
-                                            identifier="restore",
-                                        )
-                                        ui.Spacer(width=0)
+                                ui.Spacer(height=0, width=self._SPACING_MD)
+                                with ui.VStack(width=self._ICON_SIZE, content_clipping=True):
                                     ui.Spacer(width=0)
-                                    with ui.VStack(
-                                        width=ui.Pixel(16),
-                                        content_clipping=True,
-                                    ):
-                                        ui.Spacer(width=0)
-                                        ui.Image(
-                                            "",
-                                            height=ui.Pixel(16),
-                                            name="Nickname",
-                                            tooltip="Toggle the nickname of the asset",
-                                            mouse_released_fn=lambda x, y, b, m: self._on_name_toggle_mouse_released(b),
-                                            identifier="nickname_toggle",
-                                        )
-                                        ui.Spacer(width=0)
+                                    ui.Image(
+                                        "",
+                                        height=self._ICON_SIZE,
+                                        name="Restore",
+                                        tooltip="Revert all modifications",
+                                        mouse_released_fn=lambda x, y, b, m: self._on_reset_mouse_released(b, item),
+                                        identifier="restore",
+                                    )
+                                    ui.Spacer(width=0)
                             elif isinstance(item, _ItemReferenceFile):
                                 valid_layer_identifiers = self._get_valid_transfer_layer_identifiers()
                                 reference_transfer_specs = _get_transferable_reference_specs(
@@ -755,55 +612,13 @@ class Delegate(ui.AbstractItemDelegate):
     def _on_item_hovered(self, hovered, item):
         if isinstance(item, _ItemAsset):
             return  # don't highlight top item because it can't be selected
-        self._hovered_items[id(item)] = hovered
         for rectangle in self._background_rectangle.get(id(item), []):
             rectangle.style_type_name_override = self.__get_item_background_style(item, hovered)
-        self.refresh_gradient_color(item)
 
     def _on_reset_mouse_released(self, button, item):
         if button != 0:
             return
         _confirm_remove_prim_overrides([item.prim.GetPath()])
-
-    def _on_name_toggle_mouse_released(self, button):
-        """Toggle force_prim_name on all nickname fields in the selection tree.
-
-        The force_prim_name setter triggers a synchronous ui.Frame rebuild
-        (container.rebuild) which can cascade into the tree view re-rendering
-        items and recreating UsdPrimNameField instances. This invalidates
-        any in-progress iteration over the fields.
-
-        To work around this, we use a while-loop that processes one item per
-        pass, then re-queries the model for fresh items before continuing.
-        This is O(n^2) but necessary to ensure each toggle sees consistent
-        state after the previous rebuild settles.
-        """
-        if button != 0:
-            return
-
-        # NOTE: lets get a value to invert first
-        value = False
-        for item in self._tree_model.get_all_items():
-            if hasattr(item, "field") and item.field and item.field.force_prim_name:
-                value = True
-                break
-
-        while True:
-            exit_loop = True
-            # NOTE: item get redrawn rebult everytime force_prim is set
-            for item in self._tree_model.get_all_items():
-                if not hasattr(item, "field"):
-                    continue
-                if not item.field:
-                    continue
-                if item.field.force_prim_name != value:
-                    continue
-
-                item.field.force_prim_name = not value
-                exit_loop = False
-                break
-            if exit_loop:
-                break
 
     def _on_delete_ref_mouse_released(self, button, item):
         if button != 0:
@@ -831,24 +646,8 @@ class Delegate(ui.AbstractItemDelegate):
         self._frame_prim(item.prim)
 
     def _on_item_mouse_pressed(self, button, item):
-        if button == 0:
-            self.__item_is_pressed = True
-            self.refresh_gradient_color(item)
-        elif button == 1:
+        if button == 1:
             self._show_copy_menu(item)
-
-    def _on_item_mouse_released(self, button, item):
-        if button != 0:
-            return
-        self.__item_is_pressed = False
-        self.refresh_gradient_color(item)
-
-    def _on_item_mouse_double_clicked(self, button, item):
-        if button != 0:
-            return
-        if not hasattr(item, "field") or not item.field:
-            return
-        item.field.enter_edit_mode()
 
     def _show_copy_menu(self, item):
         """
@@ -907,34 +706,10 @@ class Delegate(ui.AbstractItemDelegate):
 
         self._context_menu.show()
 
-    def refresh_gradient_color(self, item):
-        self.__do_refresh_gradient_color(item)
-
-    def __do_refresh_gradient_color(self, item):
-        if id(item) not in self._gradient_image_provider or isinstance(
-            item, (_ItemInstance, _ItemInstancesGroup, _ItemReferenceFile)
-        ):
-            return
-        is_hovered = self._hovered_items.get(id(item), False)
-        is_selected = item in self._primary_selection
-        if is_selected:
-            self._gradient_image_provider[id(item)].set_bytes_data(
-                self._gradient_array_selected_list, [self.__gradient_width, self.__gradient_height]
-            )
-        elif is_hovered and not is_selected:
-            self._gradient_image_provider[id(item)].set_bytes_data(
-                self._gradient_array_hovered_list, [self.__gradient_width, self.__gradient_height]
-            )
-        else:
-            self._gradient_image_provider[id(item)].set_bytes_data(
-                self._gradient_array_list, [self.__gradient_width, self.__gradient_height]
-            )
-
     def on_item_selected(self, primary_items, secondary_items, all_items):
         self._primary_selection = primary_items
         self._secondary_selection = secondary_items
         for item in all_items:
-            self.refresh_gradient_color(item)
             for rectangle in self._background_rectangle.get(id(item), []):
                 rectangle.style_type_name_override = self.__get_item_background_style(item)
 
@@ -961,9 +736,7 @@ class Delegate(ui.AbstractItemDelegate):
 
     @omni.usd.handle_exception
     async def _deferred_destroy(self):
-        await _deferred_destroy_tasks(
-            [self.__refresh_gradient_color_task, self._clear_valid_transfer_layer_identifiers_task]
-        )
+        await _deferred_destroy_tasks([self._clear_valid_transfer_layer_identifiers_task])
         if self._layer_manager is not None:
             self._layer_manager.destroy()
         _reset_default_attrs(self)

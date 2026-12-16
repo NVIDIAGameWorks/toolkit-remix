@@ -19,6 +19,7 @@ import abc
 from collections.abc import Callable
 from enum import Enum
 from threading import Event as _ThreadEvent
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from omni.flux.utils.common import Event as _Event
 from omni.flux.utils.common import EventSubscription as _EventSubscription
@@ -27,7 +28,12 @@ from pydantic import Field, PrivateAttr
 from ..items import StageManagerItem as _StageManagerItem
 from .base import StageManagerUIPluginBase as _StageManagerUIPluginBase
 
-__all__ = ["FilterCategory", "StageManagerFilterPlugin"]
+if TYPE_CHECKING:
+    from .tree_plugin import StageManagerTreeItem as _StageManagerTreeItem
+
+__all__ = ["FilterCategory", "StageManagerFilterPlugin", "StageManagerViewFilterPlugin"]
+
+_FilterItemT = TypeVar("_FilterItemT", bound="_StageManagerItem | _StageManagerTreeItem")
 
 
 class FilterCategory(Enum):
@@ -42,10 +48,8 @@ class FilterCategory(Enum):
         return self is not FilterCategory.OTHER
 
 
-class StageManagerFilterPlugin(_StageManagerUIPluginBase, abc.ABC):
-    """
-    A plugin that allows filtering a list of items based on parameters controlled within the plugin
-    """
+class _StageManagerBaseFilterPlugin(_StageManagerUIPluginBase, Generic[_FilterItemT], abc.ABC):
+    """Share predicate preparation and UI lifecycle across Stage Manager filters."""
 
     display: bool = Field(default=True, description="Whether the filter plugin should be displayed in the UI")
     filter_category: FilterCategory = Field(default=FilterCategory.OTHER)
@@ -57,25 +61,29 @@ class StageManagerFilterPlugin(_StageManagerUIPluginBase, abc.ABC):
     _on_filter_items_changed: _Event = PrivateAttr(default=_Event())
 
     @abc.abstractmethod
-    def filter_predicate(self, item: _StageManagerItem) -> bool:
-        """
+    def filter_predicate(self, item: _FilterItemT) -> bool:
+        """Decide whether to keep the supplied item.
+
         Args:
-            item: The Stage Manager item to filter.
+            item: The context item or canonical tree row accepted by this filter.
 
         Returns:
             Whether the item should be kept or not.
         """
         pass
 
-    def build_filter_predicate(self, cancel_event: _ThreadEvent | None = None) -> Callable[[_StageManagerItem], bool]:
+    def build_filter_predicate(self, cancel_event: _ThreadEvent | None = None) -> Callable[[_FilterItemT], bool]:
         """
         Build the predicate used for one filter refresh.
 
-        This method runs in the refresh worker. Most filters should implement only
-        :meth:`filter_predicate`; overrides are reserved for refresh-local caches or
-        other data that should be prepared once before item evaluation. Context
-        filters may use ``cancel_event`` for cooperative cancellation during that
-        preparation. Intrinsic context predicates may write derived results only to
+        Keep per-item matching in :meth:`filter_predicate`. Override this method to prepare
+        reusable criteria once in the refresh worker, then bind them with
+        ``functools.partial(self.filter_predicate, ...)``. For example, Search binds its
+        normalized literal or compiled regex. The matching method should also accept
+        direct calls without prepared criteria.
+
+        Use ``cancel_event`` for cooperative cancellation during preparation.
+        Intrinsic context predicates may write derived results only to
         the refresh-owned item they evaluate; they must not mutate shared filter,
         model, or UI state.
 
@@ -83,7 +91,7 @@ class StageManagerFilterPlugin(_StageManagerUIPluginBase, abc.ABC):
             cancel_event: Event set when the current refresh is superseded.
 
         Returns:
-            Predicate to evaluate for each Stage Manager item.
+            Predicate that accepts one item of this filter's input type.
         """
         return self.filter_predicate
 
@@ -99,7 +107,7 @@ class StageManagerFilterPlugin(_StageManagerUIPluginBase, abc.ABC):
 
         This event should be triggered whenever the user modifies the filter's parameters via the UI.
 
-        It will cause the TreeWidget model to refresh the items and re-filter the context items.
+        It will cause the TreeWidget model to rerun filtering.
         """
         self._on_filter_items_changed()
 
@@ -114,3 +122,11 @@ class StageManagerFilterPlugin(_StageManagerUIPluginBase, abc.ABC):
         An external call to refresh the filter items.
         """
         self._on_filter_items_changed()
+
+
+class StageManagerFilterPlugin(_StageManagerBaseFilterPlugin[_StageManagerItem]):
+    """Filter Stage Manager context items."""
+
+
+class StageManagerViewFilterPlugin(_StageManagerBaseFilterPlugin["_StageManagerTreeItem"]):
+    """Filter canonical Stage Manager tree rows."""

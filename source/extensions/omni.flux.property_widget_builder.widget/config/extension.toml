@@ -1,7 +1,7 @@
 [package]
 kit_sdk_version = "110.*"
 # Semantic Versionning is used: https://semver.org/
-version = "4.0.0"
+version = "4.0.1"
 
 # Lists people or organizations that are considered the "authors" of the package.
 authors = ["Damien Bataille <dbataille@nvidia.com>"]
@@ -34,7 +34,7 @@ icon = "data/images/icon.png"
 "omni.flux.property_widget_builder.delegates" = {}
 "omni.flux.utils.common" = {}
 "omni.flux.utils.dialog" = {}
-"omni.flux.utils.widget" = {version = "2.2.0"}
+"omni.flux.utils.widget" = {}
 "omni.kit.clipboard" = {}
 "omni.kit.commands" = {}
 "omni.kit.notification_manager" = {}

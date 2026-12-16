@@ -1,6 +1,21 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.0.0]
+### Changed
+- Model items no longer store a name field.
+- The Selection Tree uses `omni.flux.prim_name.widget` for name fields.
+- The name fields use the USD context of the Selection Tree.
+- Removed the asset nickname toggle icon. Click the indicator next to a prim name to show or hide its nickname.
+- The name field in each row now receives its own mouse and hover events.
+- A long row name now elides instead of scrolling. Removed the horizontal scroll slider and the fade gradient at the
+  right edge of the row.
+- The name field tooltip is the prim path, as in every other name field. The row tooltip outside the name keeps the
+  item type and the reference file path.
+
+### Fixed
+- Fixed a Stage Manager selection that the Selection Tree cleared after a click that did not change the Selection Tree selection.
+
 ## [1.10.6]
 ### Fixed
 - Fixed the selection of a nested replacement prim to select the correct capture instance, and the selection of a nested light instance to keep its path.

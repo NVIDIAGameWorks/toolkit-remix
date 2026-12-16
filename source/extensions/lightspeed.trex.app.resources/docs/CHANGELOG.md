@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.32.1]
+### Changed
+- Removed the Stage Manager refresh rules for nickname property edits.
+
 ## [1.32.0]
 ### Added
 - Added the JetBrains Mono Regular font and its license.

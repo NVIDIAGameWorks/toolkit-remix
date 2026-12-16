@@ -93,7 +93,7 @@ preview_image = "data/preview.png"
 repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit/"
 
 [dependencies]
-# Direct dependencies only — never rely on transitive deps
+# Direct dependencies only — never rely on transitive deps. Never pin internal extensions.
 "omni.usd" = {}
 "omni.flux.utils.common" = {}
 "other.ext" = { order = -100 }        # negative order = load earlier
@@ -140,6 +140,7 @@ dependencies = [
   aggregation.
 - Add `"omni.flux.pip_archive" = {}` if the extension uses any third-party pip packages.
 - Never rely on transitive dependencies — if you import it, declare it.
+- Do not pin internal `lightspeed.*` or `omni.flux.*` extensions. Pin pip packages and external extensions only when needed.
 
 ### MDL Backend Initialization
 

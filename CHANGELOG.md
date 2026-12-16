@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update Remix target dependencies: hdremix and omni_core_materials to `ext-bc37ea2-main`
 - Changed Remix Review to record a result for each assigned rule, check imported cross-file links in J01 interaction units, warn when Kit SDK sources are missing, limit follow-up replies to the original thread request and list other new concerns in one summary comment, and exclude speculative, negligible, and out-of-scope findings.
 - REMIX-6583: Endpoint versions can replace endpoints with other operation IDs, also more than one. `PUT /stagecraft/assets/selection` and `PUT /stagecraft/materials/inputs` are now version 2.0 of the selection and texture writes that they replace, and these older versions are deprecated.
+- REMIX-5066: Centralized prim nickname display and editing in `omni.flux.prim_name.core` and `omni.flux.prim_name.widget`. The Selection Tree updates names without a model refresh. The Stage Manager still redraws its tree.
 
 ### Fixed
 
@@ -89,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kept the selected Layers row when the Layers section or Editor is reopened while a layer refresh is still in progress.
 - REMIX-4901: Require a valid capture after opening a project, offer repair through the Project Wizard, and unload to Home when repair is cancelled.
 - REMIX-6582: Fixed Remove Material Override in the material panel deleting the material the object renders with, such as a parent's override or a shared material, instead of the object's own override
+- REMIX-6372: Stage Manager Search and grouped tree sorting use displayed row labels, including visible nicknames.
 
 ### Removed
 

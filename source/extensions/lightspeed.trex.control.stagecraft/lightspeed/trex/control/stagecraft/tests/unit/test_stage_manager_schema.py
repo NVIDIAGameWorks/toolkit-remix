@@ -21,6 +21,9 @@ from pathlib import Path
 import omni.kit.app
 from omni.kit.test import AsyncTestCase
 from omni.flux.stage_manager.core import StageManagerSchema
+from omni.flux.stage_manager.factory import get_instance as get_stage_manager_factory
+from omni.flux.stage_manager.factory.plugins import StageManagerFilterPlugin
+from pydantic import Field, ValidationError
 
 
 class TestStageManagerSchema(AsyncTestCase):
@@ -88,3 +91,46 @@ class TestStageManagerSchema(AsyncTestCase):
         # Assert
         self.assertIs(False, raw_skeleton_interaction["allow_context_ancestors"])
         self.assertFalse(resolved_skeleton_interaction.allow_context_ancestors)
+
+    async def test_stage_manager_schema_rejects_view_filters_in_context_slots(self):
+        """Reject misplaced view filters in explicit, default, and prebuilt context fields."""
+        factory = get_stage_manager_factory()
+        meshes = factory.get_plugin_from_name("RemixAllMeshesInteractionPlugin")
+
+        class _MeshesWithViewFilterDefault(meshes):
+            """Supply a misplaced view filter through the interaction's default configuration."""
+
+            internal_context_filters: list[StageManagerFilterPlugin] = Field(
+                default=[{"name": "SearchFilterPlugin", "enabled": False}], exclude=True
+            )
+
+        class _MeshesWithInheritedDefault(_MeshesWithViewFilterDefault):
+            """Use the misplaced default inherited from the parent interaction."""
+
+        factory.register_plugins([_MeshesWithInheritedDefault])
+        self.addCleanup(factory.unregister_plugins, [_MeshesWithInheritedDefault])
+        search = {"name": "SearchFilterPlugin", "enabled": False}
+        prebuilt = meshes()
+        prebuilt.context_filters = [factory.get_plugin_from_name("SearchFilterPlugin")(enabled=False)]
+        cases = (
+            ("context_filters", {"name": meshes.name, "context_filters": [search]}),
+            ("internal_context_filters", {"name": meshes.name, "internal_context_filters": [search]}),
+            ("internal_context_filters", {"name": _MeshesWithInheritedDefault.name}),
+            ("internal_context_filters", _MeshesWithInheritedDefault()),
+            ("context_filters", prebuilt),
+        )
+        for field_name, interaction in cases:
+            name = interaction["name"] if isinstance(interaction, dict) else interaction.name
+            with self.subTest(field_name=field_name, name=name, prebuilt=not isinstance(interaction, dict)):
+                schema = self._load_default_schema()
+                schema["interactions"] = [interaction]
+                with self.assertRaises(ValidationError) as exc:
+                    StageManagerSchema(**schema)
+                (error,) = exc.exception.errors()
+                if isinstance(interaction, dict) and field_name in interaction:
+                    self.assertEqual(error["type"], "model_type")
+                    self.assertEqual(error["loc"], (field_name, 0))
+                else:
+                    self.assertEqual(error["loc"], ("interactions", 0))
+                    self.assertIn(f"SearchFilterPlugin cannot run in {field_name} on {name}.", error["msg"])
+                    self.assertIn("Move it to filters.", error["msg"])

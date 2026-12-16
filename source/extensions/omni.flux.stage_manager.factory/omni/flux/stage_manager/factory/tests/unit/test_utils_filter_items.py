@@ -159,9 +159,9 @@ class TestStageManagerUtilsFilterItems(omni.kit.test.AsyncTestCase):
 
         # Assert
         self.assertEqual([child], result)
-        self.assertEqual(("Thing", None), child.prepared_display_name)
+        self.assertEqual(("Thing", None), child.relative_unique_stage_name)
         with self.assertRaises(RuntimeError):
-            _ = parent.prepared_display_name
+            _ = parent.relative_unique_stage_name
         parent_prim.GetPath.assert_not_called()
 
     async def test_filter_items_with_display_name_candidate_parent_outside_source_stops_ancestor_naming(self):
@@ -192,9 +192,9 @@ class TestStageManagerUtilsFilterItems(omni.kit.test.AsyncTestCase):
 
         # Assert
         self.assertEqual([ancestor, candidate], result)
-        self.assertEqual(("Thing", None), candidate.prepared_display_name)
+        self.assertEqual(("Thing", None), candidate.relative_unique_stage_name)
         with self.assertRaises(RuntimeError):
-            _ = ancestor.prepared_display_name
+            _ = ancestor.relative_unique_stage_name
         ancestor_prim.GetPath.assert_not_called()
 
     async def test_filter_items_with_nested_display_name_candidates_uses_linear_parent_reads(self):
@@ -235,7 +235,7 @@ class TestStageManagerUtilsFilterItems(omni.kit.test.AsyncTestCase):
         self.assertLessEqual(sum(parent_reads.values()), 2 * len(items))
         self.assertEqual(
             [(f"Item{index}", None) for index in range(len(items))],
-            [item.prepared_display_name for item in items],
+            [item.relative_unique_stage_name for item in items],
         )
 
     async def test_filter_items_cancel_event_returns_none(self):
@@ -475,7 +475,7 @@ class TestStageManagerUtilsFilterItems(omni.kit.test.AsyncTestCase):
         self.assertEqual(1, to_thread_mock.call_count)
         self.assertEqual([root, excluded, candidate], evaluated_items)
         self.assertEqual([root, candidate], result)
-        self.assertEqual(("Thing", None), candidate.prepared_display_name)
+        self.assertEqual(("Thing", None), candidate.relative_unique_stage_name)
         self.assertTrue(root.is_valid)
         self.assertFalse(excluded.is_valid)
         self.assertTrue(candidate.is_valid)

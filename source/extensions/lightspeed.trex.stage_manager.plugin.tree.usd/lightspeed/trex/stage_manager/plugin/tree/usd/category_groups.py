@@ -38,8 +38,6 @@ class CategoryGroupsItem(_VirtualGroupsItem):
         display_name: The name to display in the Tree
         data: The USD Prim this item represents
         tooltip: The tooltip to display when hovering an item in the TreeView
-        display_name_ancestor: A string to prepend to the display name with
-
         category: The name of the category this item represents
     """
 
@@ -48,15 +46,9 @@ class CategoryGroupsItem(_VirtualGroupsItem):
         display_name: str,
         data: Usd.Prim | None,
         tooltip: str = None,
-        display_name_ancestor: str = None,
         category: str = None,
     ):
-        super().__init__(
-            display_name,
-            data,
-            tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
-        )
+        super().__init__(display_name, data, tooltip=tooltip)
 
         self._category = category
 
@@ -91,18 +83,11 @@ class CategoryGroupsModel(_VirtualGroupsModel):
     def _build_item(
         self,
         display_name: str,
-        data: Usd.Prim,
+        data: Usd.Prim | None,
         tooltip: str = "",
         category: str | None = None,
-        display_name_ancestor: str | None = None,
     ):
-        return CategoryGroupsItem(
-            display_name,
-            data,
-            tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
-            category=category,
-        )
+        return CategoryGroupsItem(display_name, data, tooltip=tooltip, category=category)
 
     def _build_items(
         self,
@@ -112,7 +97,7 @@ class CategoryGroupsModel(_VirtualGroupsModel):
         """Build category groups from required refresh-prepared item state.
 
         Args:
-            items: Context-filtered items with prepared category memberships and display names.
+            items: Context-filtered items with prepared category memberships and relative stage names.
             cancel_event: Event that stops construction and discards the partial tree.
 
         Returns:
@@ -121,40 +106,33 @@ class CategoryGroupsModel(_VirtualGroupsModel):
         if cancel_event.is_set():
             return None
 
-        # Build the group items only needs to be done once (preserves expanded states)
-        parent_lookup = {}
-        for attr, display_name in _REMIX_CATEGORIES_DISPLAY_NAMES.items():
-            if cancel_event.is_set():
-                return None
-            parent_lookup[attr] = self._build_item(display_name, None, tooltip=f"{display_name} Group", category=attr)
-
-        # Add category items to the groups
+        groups: dict[str, CategoryGroupsItem] = {}
         for item in items:
             if cancel_event.is_set():
                 return None
-            path_str = str(item.data.GetPath())
-            name, parent = item.prepared_display_name
+            path = str(item.data.GetPath())
+            name, parent_name = item.relative_unique_stage_name
             for attr_name in item.prepared_group_memberships:
                 if cancel_event.is_set():
                     return None
+                if attr_name not in groups:
+                    display_name = _REMIX_CATEGORIES_DISPLAY_NAMES[attr_name]
+                    groups[attr_name] = self._build_item(
+                        display_name, None, tooltip=f"{display_name} Group", category=attr_name
+                    )
 
-                tree_item = self._build_item(
-                    name,
-                    item.data,
-                    tooltip=path_str,
-                    display_name_ancestor=parent,
-                )
+                tree_item = self._build_item(name, item.data, tooltip=path)
+                if parent_name:
+                    tree_item.prefix_depth = 1
+                tree_item.path = path
+                tree_item.parent = groups[attr_name]
 
-                tree_item.path = path_str
-                tree_item.parent = parent_lookup[attr_name]
-
-        # Filter out empty groups and sort alphabetically (both parents and children)
         if cancel_event.is_set():
             return None
-        filtered_items = [item for item in parent_lookup.values() if item.children]
-        self.sort_items(filtered_items)
+        root_items = list(groups.values())
+        self.sort_items(root_items)
 
-        return filtered_items
+        return root_items
 
 
 class CategoryGroupsDelegate(_VirtualGroupsDelegate):

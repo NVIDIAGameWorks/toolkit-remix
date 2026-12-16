@@ -19,19 +19,36 @@ import abc
 from typing import Any
 
 from omni import usd
+from omni.flux.prim_name.core import get_prim_name_core_instance as _get_prim_name_core_instance
 from omni.flux.stage_manager.factory.plugins import StageManagerTreePlugin as _StageManagerTreePlugin
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeDelegate as _StageManagerTreeDelegate
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem as _StageManagerTreeItem
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItemProxy as _StageManagerTreeItemProxy
 from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeModel as _StageManagerTreeModel
 from pydantic import Field, PrivateAttr
+from pxr import Sdf, Usd
 
 
 class StageManagerUSDTreeItem(_StageManagerTreeItem):
+    name_path: Sdf.Path | None = None
+
     @property
     @abc.abstractmethod
     def default_attr(self) -> dict[str, None]:
         return super().default_attr
+
+    @property
+    def display_name(self) -> str:
+        """Return the rendered label, including the parent prefix when shown."""
+        prim = self._data
+        if not isinstance(prim, Usd.Prim) or not prim.IsValid():
+            return self.identity_name
+        context = usd.get_context_from_stage(prim.GetStage())
+        if context is None:
+            return self.identity_name
+        core = _get_prim_name_core_instance(context.get_name())
+        path = self.name_path or prim.GetPath()
+        return core.get_label(path, self.prefix_depth)
 
 
 class StageManagerUSDTreeModel(_StageManagerTreeModel):

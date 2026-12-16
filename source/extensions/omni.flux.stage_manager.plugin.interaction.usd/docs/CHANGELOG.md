@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.0.2]
+### Removed
+- Removed the nickname-only tree update. The name field updates its own label, and the Stage Manager ignores changes to
+  the `nickname` property.
+
+### Fixed
+- Fixed a full Stage Manager refresh when the first nickname on a prim creates empty `over` specs in the root layer.
+  Other first edits, such as a first transform, still refresh layer-based filters such as Edit State.
+
 ## [3.0.1]
 ### Fixed
 - Fixed Stage Manager selection synchronization to frame related items without selecting them.

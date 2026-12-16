@@ -1,0 +1,32 @@
+[package]
+kit_sdk_version = "110.*"
+version = "1.1.0"
+authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
+title = "Flux Prim Name Core"
+description = "Manage USD prim nicknames and their display preferences."
+readme = "docs/README.md"
+changelog = "docs/CHANGELOG.md"
+category = "internal"
+keywords = ["kit", "flux", "usd", "prim", "name", "nickname", "core"]
+icon = "data/images/icon.png"
+preview_image = "data/images/preview.png"
+
+[dependencies]
+"omni.flux.utils.common" = {}
+"omni.kit.commands" = {}
+"omni.usd" = {}
+
+[settings]
+exts."omni.flux.prim_name.core".display_nicknames = true
+
+[[python.module]]
+name = "omni.flux.prim_name.core"
+
+[[test]]
+dependencies = ["omni.flux.tests.dependencies"]
+
+[[test]]
+name = "startup"
+dependencies = [
+    "omni.flux.tests.dependencies",
+]

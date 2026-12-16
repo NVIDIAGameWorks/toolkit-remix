@@ -47,11 +47,15 @@ preparation or submission failures through Toolkit notifications, and its menu o
 ### Row Actions
 
 Row actions use the shared [row action targets](../../../../docs_dev/patterns/stage-manager.md#row-action-targets)
-helper. Nickname, particle-system, and skeleton-remapping controls target only their clicked row; viewport focus
-restricts targets to Imageable prims. Existing row gestures, restore reselection, and category-completion reselection
+helper. Particle-system and skeleton-remapping controls act only on their own row. Viewport focus acts only on Imageable
+prims. Existing row gestures, restore reselection, and category-completion reselection
 remain action-specific behavior. Particle-system row actions preserve the current selection on left click while creating
 or removing the system on the clicked row, so a selected mesh stays available for subsequent emitter creation in the
 Properties pane. Right click retains normal row selection and context-menu behavior.
+
+Use the nickname dot in the prim name or **Nickname... > Toggle Nickname** to toggle one prim's nickname.
+In custom schemas, use `UsdPrimNameField` from `omni.flux.prim_name.widget` to show the dot.
+Use the nickname icon in the bottom bar, under the Actions column, to toggle nicknames for all prims.
 
 ### Delete And Restore
 

@@ -35,7 +35,6 @@ from lightspeed.trex.utils.common.prim_utils import get_reference_file_paths as 
 from lightspeed.trex.utils.common.prim_utils import is_light as _is_light
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from omni.flux.utils.common.decorators import ignore_function_decorator as _ignore_function_decorator
-from omni.flux.utils.widget.usd.prims.string_field import UsdPrimNameField as _UsdPrimNameField
 from omni.kit.usd.layers import LayerEventType, get_layers, layer_event_name
 from pxr import Sdf, Usd, UsdGeom, UsdShade
 
@@ -53,7 +52,6 @@ class ItemInstance(ui.AbstractItem):
         self._prim = prim
         self._path = str(prim.GetPath())
         self._value_model = ui.SimpleStringModel(self._path)
-        self._field = None
 
     @property
     def parent(self):
@@ -70,14 +68,6 @@ class ItemInstance(ui.AbstractItem):
     @property
     def value_model(self):
         return self._value_model
-
-    @property
-    def field(self):
-        return self._field
-
-    @field.setter
-    def field(self, value: _UsdPrimNameField):
-        self._field = value
 
     def __repr__(self):
         return f"{self.__class__.__name__}('{self.path}')"
@@ -240,7 +230,6 @@ class ItemPrim(ui.AbstractItem):
             for child in children
             if child not in scope_without
         ]
-        self._field = None
 
     @property
     def from_live_light_group(self):
@@ -272,14 +261,6 @@ class ItemPrim(ui.AbstractItem):
     @property
     def child_prim_items(self):
         return self._child_prim_items
-
-    @property
-    def field(self):
-        return self._field
-
-    @field.setter
-    def field(self, value: _UsdPrimNameField):
-        self._field = value
 
     def is_mesh(self) -> bool:
         return bool(self.prim.IsA(UsdGeom.Mesh))
@@ -394,7 +375,6 @@ class ItemAsset(ui.AbstractItem):
             ItemReferenceFile(_prim, ref, layer, i, total_ref, self, context_name)
             for _prim, ref, layer, i in prim_paths
         ]
-        self._field = None
 
     def is_light(self) -> bool:
         regex_pattern = re.compile(constants.REGEX_LIGHT_PATH)
@@ -435,14 +415,6 @@ class ItemAsset(ui.AbstractItem):
     @property
     def reference_items(self):
         return self._reference_items
-
-    @property
-    def field(self):
-        return self._field
-
-    @field.setter
-    def field(self, value: _UsdPrimNameField):
-        self._field = value
 
     def __repr__(self):
         return f"{self.__class__.__name__}('{self.path}')"

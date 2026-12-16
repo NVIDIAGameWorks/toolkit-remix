@@ -1,8 +1,17 @@
 # omni.flux.stage_manager.plugin.filter.usd
 
-Provides reusable USD filter plugins for the Stage Manager, including search, visibility, prim-type, custom tag, and
-additional filter UI plugins. Combobox filter tooltips describe the available options so users can choose filters without
-opening each dropdown first. Neutral filter states, such as an empty search field or All Prims visibility, are skipped
-before predicate evaluation. Search terms containing `/` match full USD prim paths literally before regex detection; other
-terms match prim names and nicknames, with regex metacharacters including backslash enabling regex matching. Additional
-Filters reset user-editable values without changing hidden UI placement flags.
+Reusable USD filters and Search for the Stage Manager.
+
+## Responsibilities
+
+- Match USD prim types, visibility, and custom tags in context filters.
+- Match row labels and source paths in Search.
+- Apply an active Search again when a stored nickname changes.
+
+## Non-Responsibilities
+
+- Tree items supply the rendered labels. Tree models project matching rows.
+
+## Architecture
+
+`AdditionalFilterPlugin` exposes both filter types. See [filter execution phases](../../../../docs_dev/patterns/stage-manager.md#filter-execution-phases).

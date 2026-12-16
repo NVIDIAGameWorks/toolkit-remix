@@ -23,7 +23,7 @@ import threading
 from asyncio import Future, Queue, ensure_future
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import omni.appwindow
 import omni.kit.app
@@ -42,6 +42,7 @@ from .column_plugin import LengthUnit as _LengthUnit
 from .column_plugin import StageManagerColumnPlugin as _StageManagerColumnPlugin
 from .context_plugin import StageManagerContextPlugin as _StageManagerContextPlugin
 from .filter_plugin import StageManagerFilterPlugin as _StageManagerFilterPlugin
+from .filter_plugin import StageManagerViewFilterPlugin as _StageManagerViewFilterPlugin
 from .tree_plugin import StageManagerTreeItemProxy as _StageManagerTreeItemProxy
 from .tree_plugin import StageManagerTreePlugin as _StageManagerTreePlugin
 
@@ -52,6 +53,11 @@ if TYPE_CHECKING:
     from .column_plugin import ColumnWidth as _ColumnWidth
 
     _RefreshTransaction = _SentryTransaction | _SentryNoOpSpan
+
+
+__all__ = ["StageManagerInteractionPlugin", "StageManagerUserFilterType"]
+
+StageManagerUserFilterType: TypeAlias = _StageManagerFilterPlugin | _StageManagerViewFilterPlugin
 
 
 class StageManagerInteractionPlugin(_StageManagerUIPluginBase, abc.ABC):
@@ -90,18 +96,17 @@ class StageManagerInteractionPlugin(_StageManagerUIPluginBase, abc.ABC):
     compatible_widgets: list[str] = Field(
         default=[], description="The list of widget plugins compatible with this interaction plugin", exclude=True
     )
-    additional_filters: list[_StageManagerFilterPlugin] = Field(
+    additional_filters: list[StageManagerUserFilterType] = Field(
         default=[],
         description="The list of filter plugins that will be added to an 'Additional Filters' menu",
         exclude=True,
     )
 
     columns: list[_StageManagerColumnPlugin] = Field(default=[], description="Columns to display in the TreeWidget")
-    filters: list[_StageManagerFilterPlugin] = Field(
+    filters: list[StageManagerUserFilterType] = Field(
         default=[],
-        description="User controllable filters to apply to the context data on tree model refresh. "
-        "Defined in schema. Will be displayed in UI and will be executed on data that has passed "
-        "context filter validation.",
+        description="User filters applied to context items or eligible tree rows on tree model refresh. "
+        "Defined in schema and displayed in the UI.",
     )
     context_filters: list[_StageManagerFilterPlugin] = Field(
         default=[],
@@ -171,51 +176,43 @@ class StageManagerInteractionPlugin(_StageManagerUIPluginBase, abc.ABC):
 
     @field_validator("filters", "context_filters", "internal_context_filters", mode="before")
     @classmethod
-    def check_unique_filters(cls, v):
-        # Use a list + validator to keep the list order
-        return list(dict.fromkeys(v))
+    def check_unique_filters(cls, filters):
+        """Remove duplicate filters while preserving order."""
+        return list(dict.fromkeys(filters))
 
     @model_validator(mode="after")
     @classmethod
     def check_plugin_compatibility(cls, instance_model):
-        filters_list = instance_model.filters
-        context_filters_list = instance_model.context_filters
-        columns_list = instance_model.columns
-        internal_context_filters_list = instance_model.internal_context_filters
-        tree_value = instance_model.tree
+        """Check compatibility for resolved plugins and inherited configuration dictionaries."""
+        filter_fields = (
+            ("filters", instance_model.filters),
+            ("context_filters", instance_model.context_filters),
+            ("internal_context_filters", instance_model.internal_context_filters),
+        )
+        for field_name, filters in filter_fields:
+            for filter_plugin in filters:
+                if field_name != "filters" and isinstance(filter_plugin, _StageManagerViewFilterPlugin):
+                    raise ValueError(
+                        f"{filter_plugin.name} cannot run in {field_name} on {instance_model.name}. "
+                        "Tree rows do not exist at this stage. Move it to filters."
+                    )
+                plugin_name = filter_plugin.get("name") if isinstance(filter_plugin, dict) else filter_plugin.name
+                cls._check_plugin_compatibility(plugin_name, instance_model.compatible_filters)
 
-        # Get the values for compatible fields from the instance
-        compatible_filters_list = instance_model.compatible_filters
-        compatible_widgets_list = instance_model.compatible_widgets
-        compatible_trees_list = instance_model.compatible_trees
-
-        for filter_plugin in filters_list:
-            # Assuming filter_plugin is an instantiated object or a dict with a 'name' key
-            plugin_name = filter_plugin.name if hasattr(filter_plugin, "name") else filter_plugin.get("name")
-            cls._check_plugin_compatibility(plugin_name, compatible_filters_list)
-
-        for filter_plugin in context_filters_list:
-            plugin_name = filter_plugin.name if hasattr(filter_plugin, "name") else filter_plugin.get("name")
-            cls._check_plugin_compatibility(plugin_name, compatible_filters_list)
-
-        for column_plugin in columns_list:
-            # Assuming column_plugin is an instantiated object or a dict with a 'widgets' key
-            widgets = column_plugin.widgets if hasattr(column_plugin, "widgets") else column_plugin.get("widgets", [])
+        for column_plugin in instance_model.columns:
+            widgets = column_plugin.get("widgets", []) if isinstance(column_plugin, dict) else column_plugin.widgets
             for widget_plugin in widgets:
-                widget_name = widget_plugin.name if hasattr(widget_plugin, "name") else widget_plugin.get("name")
-                cls._check_plugin_compatibility(widget_name, compatible_widgets_list)
+                widget_name = widget_plugin.get("name") if isinstance(widget_plugin, dict) else widget_plugin.name
+                cls._check_plugin_compatibility(widget_name, instance_model.compatible_widgets)
 
+        tree_value = instance_model.tree
         tree_name = None
         if isinstance(tree_value, dict):
             tree_name = tree_value.get("name")
-        elif hasattr(tree_value, "name"):  # Check if it's an object with a 'name' attribute
+        elif tree_value is not None:
             tree_name = tree_value.name
 
-        cls._check_plugin_compatibility(tree_name, compatible_trees_list)
-
-        for filter_plugin in internal_context_filters_list:
-            plugin_name = filter_plugin.name if hasattr(filter_plugin, "name") else filter_plugin.get("name")
-            cls._check_plugin_compatibility(plugin_name, compatible_filters_list)
+        cls._check_plugin_compatibility(tree_name, instance_model.compatible_trees)
 
         return instance_model
 

@@ -73,7 +73,6 @@ RAW = "raw"
 SRGB = "sRGB"
 
 LSS_FOLDER = "lss"
-LSS_NICKNAME = "nickname"
 
 GAME_READY_ASSETS_FOLDER = "gameReadyAssets"
 GAME_READY_REPLACEMENTS_FILE = "replacements.usda"

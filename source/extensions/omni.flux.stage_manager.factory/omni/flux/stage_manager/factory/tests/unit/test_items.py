@@ -60,7 +60,7 @@ class TestStageManagerItem(omni.kit.test.AsyncTestCase):
                 # Act
                 if preparation == "display name":
                     with self.assertRaises(RuntimeError) as error:
-                        _ = item.prepared_display_name
+                        _ = item.relative_unique_stage_name
                 else:
                     with self.assertRaises(RuntimeError) as error:
                         _ = item.prepared_group_memberships
@@ -77,14 +77,14 @@ class TestStageManagerItem(omni.kit.test.AsyncTestCase):
         """Retain prepared values when resetting filter state."""
         # Arrange
         item = StageManagerItem("item")
-        item.prepare_display_name(("Item", None))
+        item.prepare_relative_unique_stage_name(("Item", None))
         item.prepare_group_memberships(("/Item",))
 
         # Act
         item.reset_filter_state()
 
         # Assert
-        self.assertEqual(("Item", None), item.prepared_display_name)
+        self.assertEqual(("Item", None), item.relative_unique_stage_name)
         self.assertEqual(("/Item",), item.prepared_group_memberships)
 
     async def test_destroy_clears_only_destroyed_item_preparation(self):
@@ -93,10 +93,10 @@ class TestStageManagerItem(omni.kit.test.AsyncTestCase):
         destroyed_item = StageManagerItem("destroyed")
         surviving_item = StageManagerItem("surviving")
         destroyed_item.mark_display_name_candidate()
-        destroyed_item.prepare_display_name(("Destroyed", None))
+        destroyed_item.prepare_relative_unique_stage_name(("Destroyed", None))
         destroyed_item.prepare_group_memberships(("/Destroyed",))
         surviving_item.mark_display_name_candidate()
-        surviving_item.prepare_display_name(("Surviving", None))
+        surviving_item.prepare_relative_unique_stage_name(("Surviving", None))
         surviving_item.prepare_group_memberships(("/Surviving",))
 
         # Act
@@ -105,9 +105,9 @@ class TestStageManagerItem(omni.kit.test.AsyncTestCase):
         # Assert
         self.assertFalse(destroyed_item.is_display_name_candidate)
         with self.assertRaises(RuntimeError):
-            _ = destroyed_item.prepared_display_name
+            _ = destroyed_item.relative_unique_stage_name
         with self.assertRaises(RuntimeError):
             _ = destroyed_item.prepared_group_memberships
         self.assertTrue(surviving_item.is_display_name_candidate)
-        self.assertEqual(("Surviving", None), surviving_item.prepared_display_name)
+        self.assertEqual(("Surviving", None), surviving_item.relative_unique_stage_name)
         self.assertEqual(("/Surviving",), surviving_item.prepared_group_memberships)

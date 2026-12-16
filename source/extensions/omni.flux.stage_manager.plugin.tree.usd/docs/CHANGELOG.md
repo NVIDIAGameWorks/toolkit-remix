@@ -1,6 +1,25 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [6.0.0]
+### Added
+- Canonical USD rows use `PrimNameCore.get_label()` with the same prim path and prefix depth as the name field.
+
+### Changed
+- Set the prefix depth directly on grouped rows in place of the ancestor-name constructor argument.
+
+## [5.0.0]
+### Added
+- Added `VirtualGroupsItem.name_path`. It binds the name field of a row to a prim that is not the row data.
+
+### Changed
+- `VirtualGroupsItem.display_text_fn` takes a prim path, not a prim.
+- `VirtualGroupsItem.build_widget` builds the name field from `omni.flux.prim_name.widget`.
+- `VirtualGroupsItem.build_widget` takes the USD context name and gives it to the name field.
+
+### Removed
+- Removed `nickname_field` and `show_nickname_key` from the tree items.
+
 ## [4.0.1]
 ### Fixed
 - Used shared schema-aware light classification to group supported derived and versioned light schemas by light type.

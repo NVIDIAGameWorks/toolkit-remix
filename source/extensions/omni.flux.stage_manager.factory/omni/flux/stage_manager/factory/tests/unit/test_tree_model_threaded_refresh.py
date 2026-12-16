@@ -22,7 +22,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import carb.settings
 import omni.kit.test
 from omni.flux.stage_manager.factory.items import StageManagerItem
-from omni.flux.stage_manager.factory.plugins.filter_plugin import StageManagerFilterPlugin
+from omni.flux.stage_manager.factory.plugins.filter_plugin import (
+    FilterCategory,
+    StageManagerFilterPlugin,
+    StageManagerViewFilterPlugin,
+)
 from omni.flux.stage_manager.factory.plugins.tree_plugin import (
     StageManagerTreeDelegate,
     StageManagerTreeItem,
@@ -31,7 +35,7 @@ from omni.flux.stage_manager.factory.plugins.tree_plugin import (
     TreeRefreshResult,
 )
 from pydantic import Field, PrivateAttr
-from pxr import Sdf
+from pxr import Sdf, Usd
 
 __all__ = [
     "TestStageManagerTreeDelegate",
@@ -134,6 +138,16 @@ class _DuplicatePathTreeModel(_ConcreteTreeModel):
         return [group_a, group_b]
 
 
+class _FixedRowsTreeModel(_ConcreteTreeModel):
+    """Publish a supplied canonical hierarchy through the normal refresh path."""
+
+    roots: list[StageManagerTreeItem]
+
+    def _build_items(self, _items, _cancel_event):
+        """Supply the canonical hierarchy for the projection under test."""
+        return self.roots
+
+
 class _BlockingTreeModel(_ConcreteTreeModel):
     def __init__(self):
         super().__init__()
@@ -207,6 +221,23 @@ class _RootPreparedFilterPlugin(_PreparedFilterPlugin):
         return lambda item: str(item.identifier) == "/World"
 
 
+class _MatchingRowsViewFilter(StageManagerViewFilterPlugin):
+    """Match canonical rows by object identity."""
+
+    display_name: str = Field(default="Matching Rows", exclude=True)
+    tooltip: str = Field(default="Match canonical rows by identity", exclude=True)
+    match_ids: set[int]
+    _evaluated_ids: set[int] = PrivateAttr(default_factory=set)
+
+    def filter_predicate(self, item: StageManagerTreeItem) -> bool:
+        """Record each evaluated row and keep the requested occurrences."""
+        self._evaluated_ids.add(id(item))
+        return id(item) in self.match_ids
+
+    def build_ui(self):
+        pass
+
+
 def _make_context_tree() -> list[StageManagerItem]:
     root_prim = Mock()
     root_prim.GetPath.return_value = Sdf.Path("/World")
@@ -239,7 +270,6 @@ class _StageManagerTreeTestCase(omni.kit.test.AsyncTestCase):
             display_name,
             Mock(),
             tooltip=f"{display_name} tooltip",
-            display_name_ancestor="Ancestor",
             path=path,
         )
         self.addCleanup(item.destroy)
@@ -280,7 +310,6 @@ class TestStageManagerTreeItemProxy(_StageManagerTreeTestCase):
         self.assertIs(canonical.is_virtual, False)
         for name in (
             "display_name",
-            "display_name_ancestor",
             "tooltip",
             "data",
             "path",
@@ -365,6 +394,21 @@ class TestStageManagerTreeDelegate(_StageManagerTreeTestCase):
 
 class TestStageManagerTreeModelThreadedRefresh(_StageManagerTreeTestCase):
     """Test threaded canonical refresh and proxy projection behavior."""
+
+    async def test_sort_items_with_prefixed_labels_uses_rendered_order(self):
+        """Sort by the full visible label, including its parent prefix."""
+        # Arrange
+        model = _ConcreteTreeModel()
+        self.addCleanup(model.destroy)
+        first = Mock(identity_name="Zebra", display_name="A/Zebra")
+        second = Mock(identity_name="Ant", display_name="B/Ant")
+        items = [second, first]
+
+        # Act
+        model.sort_items(items, sort_children=False)
+
+        # Assert
+        self.assertEqual([first, second], items)
 
     async def test_build_items_with_legacy_factory_assigns_paths_before_parent_insertion(self):
         """Assign stable paths before legacy-built items enter parent collections."""
@@ -819,14 +863,15 @@ class TestStageManagerTreeModelThreadedRefresh(_StageManagerTreeTestCase):
         grandchild_proxy = StageManagerTreeItemProxy(grandchild)
         canonical_items = [root, child, grandchild]
         canonical_snapshot = _snapshot_hierarchy([root])
+        cancel_event = threading.Event()
 
         # Act
         projection = _ConcreteTreeModel._project_item_proxies(
             canonical_items,
             [root],
-            {"/Root"},
-            True,
-            threading.Event(),
+            visible_paths={"/Root"},
+            view_predicate=None,
+            cancel_event=cancel_event,
         )
 
         # Assert
@@ -1140,3 +1185,74 @@ class TestStageManagerTreeModelThreadedRefresh(_StageManagerTreeTestCase):
             ["SharedPrim", "SharedPrim"],
             [item.original_tree_item.display_name for item in model.iter_selectable_items()],
         )
+
+    async def test_apply_filters_with_context_and_view_keeps_one_eligible_occurrence(self):
+        """Evaluate view filters on eligible canonical rows and reuse the selected proxy."""
+        # Arrange
+        model = _FixedRowsTreeModel()
+        stage = Usd.Stage.CreateInMemory()
+        # Keep the prims valid until the rows and model have been destroyed.
+        self.addCleanup(lambda _stage=stage: model.destroy())
+        world_prim = stage.DefinePrim("/World")
+        dropped_prim = stage.DefinePrim("/Dropped")
+        groups = [_VirtualTreeItem("Group", None) for _ in range(2)]
+        duplicates = [_SpecializedTreeItem("Shared", world_prim, path="/World") for _ in groups]
+        for group, row in zip(groups, duplicates, strict=True):
+            row.parent = group
+        dropped = _SpecializedTreeItem("Dropped", dropped_prim, path="/Dropped")
+        model.roots = [*groups, dropped]
+        for row in [*model.roots, *duplicates]:
+            self.addCleanup(row.destroy)
+        model.set_context_items(
+            [StageManagerItem(str(prim.GetPath()), data=prim) for prim in (world_prim, dropped_prim)]
+        )
+        await model.refresh()
+        retained_proxy = duplicates[1].proxy
+        view_filter = _MatchingRowsViewFilter(match_ids={id(groups[0]), id(duplicates[1]), id(dropped)})
+        model.add_user_filter_plugins([view_filter, _RootPreparedFilterPlugin()])
+
+        # Act
+        result = await model.apply_filters()
+
+        # Assert
+        self.assertEqual(duplicates[0], duplicates[1])
+        self.assertEqual((2, 1), result)
+        self.assertEqual({id(row) for row in [*groups, *duplicates]}, view_filter._evaluated_ids)
+        self.assertEqual([group.proxy for group in groups], model.get_item_children(None))
+        self.assertEqual([], groups[0].proxy.children)
+        self.assertEqual([retained_proxy], model.get_items_by_path("/World"))
+        self.assertEqual([], model.get_items_by_path("/Dropped"))
+        self.assertEqual(3, model.visible_items_count)
+
+    async def test_refresh_threaded_combines_view_filter_categories_per_row(self):
+        """Apply category rules to each row before retaining ancestors."""
+        cases = (
+            ((FilterCategory.OTHER, FilterCategory.OTHER), False),
+            ((FilterCategory.PRIMS, FilterCategory.PRIMS), True),
+            ((FilterCategory.PRIMS, FilterCategory.GROUP), False),
+        )
+        for categories, keep in cases:
+            with self.subTest(categories=categories):
+                # Arrange
+                model = _FixedRowsTreeModel()
+                self.addCleanup(model.destroy)
+                skeleton = _SpecializedTreeItem("Skeleton", None, path="/Skeleton")
+                joint = _SpecializedTreeItem("Joint", None)
+                sibling = _SpecializedTreeItem("Sibling", None)
+                joint.parent = sibling.parent = skeleton
+                model.roots = [skeleton]
+                for row in (skeleton, joint, sibling):
+                    self.addCleanup(row.destroy)
+                model.add_user_filter_plugins(
+                    [
+                        _MatchingRowsViewFilter(filter_category=category, match_ids={id(row)})
+                        for category, row in zip(categories, (joint, skeleton), strict=True)
+                    ]
+                )
+
+                # Act
+                result = await model.refresh_threaded()
+
+                # Assert
+                self.assertEqual([skeleton.proxy] if keep else [], result.root_items)
+                self.assertEqual([joint.proxy] if keep else [], skeleton.proxy.children)

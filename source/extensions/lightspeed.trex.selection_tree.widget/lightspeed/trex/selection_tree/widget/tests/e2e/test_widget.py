@@ -37,7 +37,9 @@ from lightspeed.layer_manager.core import LayerType as _LayerType
 from lightspeed.trex.asset_replacements.core.shared import Setup
 from lightspeed.trex.selection_tree.widget import SetupUI as _SetupUI
 from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemAsset as _ItemAsset
+from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemInstance as _ItemInstance
 from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemPrim as _ItemPrim
+from omni.flux.prim_name.core import get_prim_name_core_instance as _get_prim_name_core_instance
 from omni.flux.utils.common import path_utils as _path_utils
 from omni.flux.utils.tests.context_managers import open_test_project
 from omni.flux.utils.tests.menu import wait_for_menu_items
@@ -47,6 +49,11 @@ from omni.kit import ui_test
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import arrange_windows, open_stage
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux
+
+
+_NICKNAME_PROTOTYPE_PATH = (
+    "/RootNode/meshes/mesh_BAC90CAA733B0859/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube_01"
+)
 
 
 class TestSelectionTreeWidget(AsyncTestCase):
@@ -86,7 +93,7 @@ class TestSelectionTreeWidget(AsyncTestCase):
         await self.__cleanup_windows()
 
     async def __wait_for_tree_row(
-        self, window_title: str, path: str, identifier: str = "item_prim"
+        self, window_title: str, path: str, identifier: str = "item_prim", *, text: str | None = None
     ) -> ui_test.WidgetRef:
         selector = f"{window_title}//Frame/**/Label[*].identifier=='{identifier}'"
 
@@ -95,7 +102,8 @@ class TestSelectionTreeWidget(AsyncTestCase):
                 for row in ui_test.find_all(selector):
                     label = row.widget
                     if (
-                        label.tooltip == path
+                        label.tooltip == str(path)
+                        and (text is None or label.text == text)
                         and label.visible
                         and label.computed_width > 0
                         and label.computed_height > 0
@@ -2083,7 +2091,8 @@ class TestSelectionTreeWidget(AsyncTestCase):
             # Check that the reference is from a new internal copy and not the original external asset
             item_ref = item_prims[1].widget
             self.assertEqual(item_ref.text, "cube.usda")
-            self.assertEqual(item_ref.tooltip, "./assets/ingested/cube.usda")
+            item_rows = ui_test.find_all(f"{_window.title}//Frame/**/Rectangle[*].identifier=='item_row'")
+            self.assertIn("Reference: ./assets/ingested/cube.usda", [row.widget.tooltip for row in item_rows])
 
             # Make sure the metadata matches
             self.assertTrue(_path_utils.hash_match_metadata(file_path=asset_path, key=BASE_HASH_KEY))
@@ -2535,109 +2544,157 @@ class TestSelectionTreeWidget(AsyncTestCase):
 
         await self.__destroy(_window, _wid)
 
+    @open_test_project(_PROJECT_PATH)
     async def test_nickname_double_click_edit(self):
-        # setup
-        _window, _wid = await self.__setup_widget()  # Keep in memory during test
-        usd_context = omni.usd.get_context()
+        """Save a nickname from the Selection Tree editor."""
+        window, widget = await self.__setup_widget()
+        selection = omni.usd.get_context("").get_selection()
+        self.addCleanup(omni.kit.undo.clear_history)
 
-        usd_context.get_selection().set_selected_prim_paths(
-            ["/RootNode/instances/inst_BAC90CAA733B0859_1/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube"], False
+        # Select a capture instance. Its prototype row shows the prim name.
+        instance_path = (
+            "/RootNode/instances/inst_BAC90CAA733B0859_0/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube_01"
         )
-        await ui_test.human_delay(human_delay_speed=3)
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
+        selection.set_selected_prim_paths([instance_path], False)
+        field = await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH)
         self.assertEqual(field.widget.text, "Cube_01")
 
-        await field.double_click()
-        await ui_test.human_delay(human_delay_speed=3)
-        await field.input("New Nickname", end_key=KeyboardInput.ENTER)
-        await ui_test.human_delay(human_delay_speed=3)
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
-        self.assertEqual(field.widget.text, "New Nickname")
+        # Double-click the row and press Enter to save the new nickname.
+        await self.__enter_nickname(window.title, field, "New Nickname")
+        await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH, text="New Nickname")
 
-        await self.__destroy(_window, _wid)
+        await self.__destroy(window, widget)
 
+    @open_test_project(_PROJECT_PATH)
+    async def test_nickname_edit_keeps_next_external_selection(self):
+        """Keep the next external instance selection after a nickname edit."""
+        window, widget = await self.__setup_widget()
+        selection = omni.usd.get_context("").get_selection()
+        self.addCleanup(omni.kit.undo.clear_history)
+
+        # Select the prototype, double-click its row, and press Enter to save the nickname.
+        selection.set_selected_prim_paths([_NICKNAME_PROTOTYPE_PATH], False)
+        field = await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH)
+        await self.__enter_nickname(window.title, field, "New Nickname")
+        await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH, text="New Nickname")
+
+        # Select a different instance from outside the tree. Wait until the tree selects that instance.
+        instance_path = (
+            "/RootNode/instances/inst_BAC90CAA733B0859_1/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube_01"
+        )
+        selection_changed = asyncio.Event()
+
+        def on_tree_selection_changed(items):
+            if any(isinstance(item, _ItemInstance) and instance_path.startswith(f"{item.path}/") for item in items):
+                selection_changed.set()
+
+        self._selection_subscription = widget.subscribe_tree_selection_changed(on_tree_selection_changed)
+        selection.set_selected_prim_paths([instance_path], False)
+        await asyncio.wait_for(selection_changed.wait(), timeout=self._SELECTION_TIMEOUT_SECONDS)
+        self.assertListEqual(selection.get_selected_prim_paths(), [instance_path])
+
+        await self.__destroy(window, widget)
+
+    @open_test_project(_PROJECT_PATH)
     async def test_nickname_attribute_change(self):
-        # setup
-        _window, _wid = await self.__setup_widget()  # Keep in memory during test
-        usd_context = omni.usd.get_context()
+        """Show an external nickname edit without a change in scroll position."""
+        window, widget = await self.__setup_widget(height=220)
+        context = omni.usd.get_context("")
 
-        prim_path = "/RootNode/meshes/mesh_BAC90CAA733B0859/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube_01"
-        usd_context.get_selection().set_selected_prim_paths([prim_path], False)
-        await ui_test.human_delay(human_delay_speed=3)
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
+        # Select the prototype and wait for the tree to scroll to its row.
+        context.get_selection().set_selected_prim_paths([_NICKNAME_PROTOTYPE_PATH], False)
+        field = await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH)
         self.assertEqual(field.widget.text, "Cube_01")
+        scroll = ui_test.find(
+            f"{window.title}//Frame/**/ScrollingFrame[*].identifier=='TreeSelectionScrollFrame'"
+        ).widget
+        app = omni.kit.app.get_app()
+        async with asyncio.timeout(self._SELECTION_TIMEOUT_SECONDS):
+            while scroll.scroll_y <= 0:
+                await app.next_update_async()
 
-        # Get the prim directly from USD and change its nickname attribute
-        stage = usd_context.get_stage()
-        prim = stage.GetPrimAtPath(prim_path)
+        # Scroll toward the start of the tree, but keep the prototype row in view.
+        centered_scroll = scroll.scroll_y
+        centered_row_y = field.center.y
+        scroll.scroll_y = centered_scroll - min(centered_scroll / 2, field.widget.computed_height)
+        async with asyncio.timeout(self._SELECTION_TIMEOUT_SECONDS):
+            while field.center.y == centered_row_y:
+                await app.next_update_async()
+        self.assertLess(scroll.scroll_y, centered_scroll)
+        scroll_position = scroll.scroll_y
+        row_y = field.center.y
+        self.assertLess(scroll.screen_position_y, row_y)
+        self.assertLess(row_y, scroll.screen_position_y + scroll.computed_height)
+
+        # Author the nickname in the copied replacement layer without the nickname command.
+        stage = context.get_stage()
+        replacement_layer = Sdf.Layer.FindRelativeToLayer(stage.GetRootLayer(), "./replacements.usda")
+        self.assertIsNotNone(replacement_layer)
+        prim = stage.GetPrimAtPath(_NICKNAME_PROTOTYPE_PATH)
         self.assertTrue(prim.IsValid())
+        with Usd.EditContext(stage, replacement_layer):
+            self.assertTrue(
+                prim.CreateAttribute("nickname", Sdf.ValueTypeNames.String, custom=True).Set("New Nickname")
+            )
 
-        # Create or get the nickname attribute and set its value
-        nickname_attr = prim.GetAttribute(_constants.LSS_NICKNAME)
-        if not nickname_attr.IsValid():
-            nickname_attr = prim.CreateAttribute(_constants.LSS_NICKNAME, Sdf.ValueTypeNames.String)
-        nickname_attr.Set("New Nickname")
+        # The new label appears at the same viewport position.
+        field = await self.__wait_for_tree_row(window.title, _NICKNAME_PROTOTYPE_PATH, text="New Nickname")
+        self.assertAlmostEqual(scroll.scroll_y, scroll_position, delta=0.5)
+        self.assertAlmostEqual(field.center.y, row_y, delta=0.5)
 
-        await ui_test.human_delay(human_delay_speed=3)
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
-        self.assertEqual(field.widget.text, "New Nickname")
+        await self.__destroy(window, widget)
 
-        await self.__destroy(_window, _wid)
+    @open_test_project(_PROJECT_PATH)
+    async def test_nickname_indicator_click_toggles_name(self):
+        """Switch the clicked prim name and update the dot tooltip without help from the row."""
+        window, widget = await self.__setup_widget()
+        context = omni.usd.get_context("")
+        core = _get_prim_name_core_instance()
+        self.addCleanup(omni.kit.undo.clear_history)
+        prim_path = _NICKNAME_PROTOTYPE_PATH
+        other_path = str(Sdf.Path(prim_path).ReplaceName("Cube"))
+        self.assertTrue(core.is_global_display_on())
+        initial_visibility = core.is_nickname_shown(prim_path)
 
-    async def test_nickname_toggle(self):
-        """Test that the nickname_toggle button toggles between showing nicknames and original names."""
-        # setup
-        _window, _wid = await self.__setup_widget()  # Keep in memory during test
-        usd_context = omni.usd.get_context()
-        stage = usd_context.get_stage()
+        def restore_visibility():
+            if core.is_nickname_shown(prim_path) != initial_visibility:
+                core.toggle_local(prim_path)
 
-        # Select a mesh prim to populate the tree
-        prim_path = "/RootNode/meshes/mesh_BAC90CAA733B0859/ref_c89e0497f4ff4dc4a7b70b79c85692da/XForms/Root/Cube_01"
-        usd_context.get_selection().set_selected_prim_paths([prim_path], False)
+        self.addCleanup(restore_visibility)
+        if not initial_visibility:
+            core.toggle_local(prim_path)
+        self.assertTrue(core.set_nickname(prim_path, "Hero Cube"))
+        self.assertTrue(core.set_nickname(other_path, "Other Cube"))
+        nickname_tooltip = 'Nickname shown: "Hero Cube". Click the dot to show the prim name "Cube_01".'
+        prim_name_tooltip = 'Prim name shown: "Cube_01". Click the dot to show the nickname "Hero Cube".'
 
-        await ui_test.human_delay(human_delay_speed=3)
+        def find_dot(label: ui_test.WidgetRef) -> ui_test.WidgetRef:
+            """Return the nickname dot on the same row as the label."""
+            dots = ui_test.find_all(f"{window.title}//Frame/**/VStack[*].identifier=='prim_nickname_indicator'")
+            return next(dot for dot in dots if abs(dot.center.y - label.center.y) < 4 and dot.center.x > label.center.x)
 
-        # Get the prim and set a nickname
-        prim = stage.GetPrimAtPath(prim_path)
-        self.assertTrue(prim.IsValid())
+        # Select the prototype. Both the selected row and its neighbor show their nicknames.
+        context.get_selection().set_selected_prim_paths([prim_path], False)
+        label = await self.__wait_for_tree_row(window.title, prim_path, text="Hero Cube")
+        await self.__wait_for_tree_row(window.title, other_path, text="Other Cube")
+        self.assertEqual(find_dot(label).widget.tooltip, nickname_tooltip)
 
-        nickname_attr = prim.GetAttribute(_constants.LSS_NICKNAME)
-        if not nickname_attr.IsValid():
-            nickname_attr = prim.CreateAttribute(_constants.LSS_NICKNAME, Sdf.ValueTypeNames.String)
-        nickname_attr.Set("Test Nickname")
+        # Click the dot twice. The neighbor keeps its nickname.
+        for expected_name, expected_tooltip in (("Cube_01", prim_name_tooltip), ("Hero Cube", nickname_tooltip)):
+            await find_dot(label).click()
+            label = await self.__wait_for_tree_row(window.title, prim_path, text=expected_name)
+            await self.__wait_for_tree_row(window.title, other_path, text="Other Cube")
+            self.assertEqual(find_dot(label).widget.tooltip, expected_tooltip)
 
-        await ui_test.human_delay(human_delay_speed=50)
+        await self.__destroy(window, widget)
 
-        # Verify the nickname is displayed initially (nickname toggle defaults to showing nicknames)
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
-        self.assertEqual(field.widget.text, "Test Nickname")
-
-        # Find the nickname toggle button
-        nickname_toggle = ui_test.find(f"{_window.title}//Frame/**/Image[*].identifier=='nickname_toggle'")
-        self.assertIsNotNone(nickname_toggle)
-
-        # Click the toggle to hide nicknames — force_prim_name becomes True
-        await nickname_toggle.click()
-        await ui_test.human_delay(human_delay_speed=50)
-
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
-        self.assertNotEqual(field.widget.text, "Test Nickname")
-
-        # Click the toggle again to show nicknames — force_prim_name becomes False
-        await nickname_toggle.click()
-        await ui_test.human_delay(human_delay_speed=50)
-
-        fields = ui_test.find_all(f"{_window.title}//Frame/**/Label[*].identifier=='item_prim'")
-        field = fields[-1]
-        self.assertEqual(field.widget.text, "Test Nickname")
-
-        await self.__destroy(_window, _wid)
+    async def __enter_nickname(self, window_title: str, field: ui_test.WidgetRef, nickname: str):
+        await field.double_click()
+        selector = f"{window_title}//Frame/**/StringField[*].identifier=='item_prim'"
+        async with asyncio.timeout(self._SELECTION_TIMEOUT_SECONDS):
+            while (editor := ui_test.find(selector)) is None:
+                await omni.kit.app.get_app().next_update_async()
+        await editor.input(nickname, end_key=KeyboardInput.ENTER)
 
 
 class ModifierKeyDownScope:

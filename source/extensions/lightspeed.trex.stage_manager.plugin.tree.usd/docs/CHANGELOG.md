@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.0.0]
+### Changed
+- Use prefix depth in place of the ancestor-name constructor argument for Meshes and Categories rows.
+
+## [3.0.2]
+### Changed
+- The Meshes model sets `name_path` to `mesh_HASH` for a header row with `mesh_HASH/mesh` data. The header shows and
+  toggles the same nickname as the mesh instances and the Selection Tree.
+
 ## [3.0.1]
 ### Changed
 - Sourced Remix category display names from the authoritative USD schema.

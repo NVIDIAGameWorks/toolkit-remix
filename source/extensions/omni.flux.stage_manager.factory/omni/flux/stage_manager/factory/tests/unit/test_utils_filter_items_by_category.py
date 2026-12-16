@@ -84,14 +84,14 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             return item.identifier == "b"
 
         items = _make_tree([("r", None), ("a", 0), ("b", 1), ("c", 2)])
-        universe = set(items)
+        candidates = {item: item for item in items}
 
         # Act
-        closed = _filter_result_closed(universe, predicate)
+        closed = _filter_result_closed(candidates, predicate)
         expected = set(_single_predicate_result(items, predicate))
 
         # Assert
-        self.assertEqual(closed, expected)
+        self.assertEqual(closed.keys(), expected)
         self.assertIn(items[0], closed)  # root ancestor
         self.assertIn(items[1], closed)  # a ancestor
         self.assertIn(items[2], closed)  # b passes
@@ -103,40 +103,39 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             return item.identifier in ("a", "b")
 
         items = _make_tree([("root", None), ("a", 0), ("b", 0)])
-        universe = set(items)
+        candidates = {item: item for item in items}
 
         # Act
-        closed = _filter_result_closed(universe, predicate)
+        closed = _filter_result_closed(candidates, predicate)
         expected = set(_single_predicate_result(items, predicate))
 
         # Assert
-        self.assertEqual(closed, expected)
+        self.assertEqual(closed.keys(), expected)
         self.assertEqual(len(closed), 3)
 
-    async def test_filter_result_closed_with_ancestor_universe_does_not_add_outside(self):
+    async def test_filter_result_closed_with_missing_ancestor_retains_only_eligible_ancestors(self):
         # Arrange
         def predicate(item):
             return item.identifier == "b"
 
         items = _make_tree([("r", None), ("a", 0), ("b", 1)])
-        universe = set(items)
+        candidates = {item: item for item in (items[0], items[2])}
 
         # Act
-        closed = _filter_result_closed(universe, predicate, ancestor_universe=universe)
+        closed = _filter_result_closed(candidates, predicate)
 
         # Assert
-        self.assertEqual(closed, {items[0], items[1], items[2]})
+        self.assertEqual(closed.keys(), {items[0], items[2]})
 
-    async def test_filter_items_by_category_single_plugin_matches_single_predicate_set(self):
-        # Arrange: root -> a -> b -> c, one plugin keeps "b"
+    async def test_filter_items_by_category_single_other_predicate_keeps_match_and_ancestors(self):
+        # Arrange: root -> a -> b -> c, one predicate keeps "b"
         def predicate(item):
             return item.identifier == "b"
 
         items = _make_tree([("r", None), ("a", 0), ("b", 1), ("c", 2)])
-        plugin = _TestFilterPlugin(predicate, category=FilterCategory.OTHER)
 
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result = StageManagerUtils.filter_items_by_category(items, {FilterCategory.OTHER: [predicate]})
         expected = set(_single_predicate_result(items, predicate))
 
         # Assert
@@ -148,10 +147,9 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             return item.identifier == "x"
 
         items = _make_tree([("r", None), ("x", 0), ("y", 0)])
-        plugin = _TestFilterPlugin(predicate, category=FilterCategory.PRIMS)
 
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result = StageManagerUtils.filter_items_by_category(items, {FilterCategory.PRIMS: [predicate]})
         expected = set(_single_predicate_result(items, predicate))
 
         # Assert
@@ -163,11 +161,11 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             return item.identifier != "b"
 
         items = _make_tree([("r", None), ("a", 0), ("b", 1)])
-        plugin = _TestFilterPlugin(predicate, category=FilterCategory.OTHER)
+        predicates = {FilterCategory.OTHER: [predicate]}
 
         # Act
-        result_1 = StageManagerUtils.filter_items_by_category(items, [plugin])
-        result_2 = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result_1 = StageManagerUtils.filter_items_by_category(items, predicates)
+        result_2 = StageManagerUtils.filter_items_by_category(items, predicates)
 
         # Assert
         self.assertEqual(result_1, result_2)
@@ -185,11 +183,8 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             call_counts[id(item)] += 1
             return item.identifier == "a"
 
-        plugin_1 = _TestFilterPlugin(only_a, category=FilterCategory.OTHER)
-        plugin_2 = _TestFilterPlugin(count_and_pass, category=FilterCategory.OTHER)
-
         # Act
-        StageManagerUtils.filter_items_by_category(items, [plugin_1, plugin_2])
+        StageManagerUtils.filter_items_by_category(items, {FilterCategory.OTHER: [only_a, count_and_pass]})
 
         # Assert: root and a seen by both; b and c only by first (then out of candidates)
         self.assertEqual(call_counts[id(items[0])], 2)
@@ -211,9 +206,10 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
 
         active_plugin = _TestFilterPlugin(track, category=FilterCategory.PRIMS, filter_active=True)
         inactive_plugin = _TestFilterPlugin(predicate_none, category=FilterCategory.PRIMS, filter_active=False)
+        predicates, _ = StageManagerUtils.build_category_predicates([active_plugin, inactive_plugin])
 
         # Act
-        StageManagerUtils.filter_items_by_category(items, [active_plugin, inactive_plugin])
+        StageManagerUtils.filter_items_by_category(items, predicates)
 
         # Assert
         self.assertEqual(len(called), 2)
@@ -227,9 +223,10 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
         items = _make_tree([("r", None), ("a", 0)])
         called = []
         plugin = _TestFilterPlugin(predicate, category=FilterCategory.OTHER, filter_active=False)
+        predicates, _ = StageManagerUtils.build_category_predicates([plugin])
 
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result = StageManagerUtils.filter_items_by_category(items, predicates)
 
         # Assert
         self.assertIs(items, result)
@@ -244,9 +241,10 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
         items = _make_tree([("r", None), ("a", 0), ("b", 0)])
         called = []
         plugin = _TestFilterPlugin(predicate, category=FilterCategory.OTHER, filter_active=False)
+        predicates, _ = StageManagerUtils.build_category_predicates([plugin])
 
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result = StageManagerUtils.filter_items_by_category(items, predicates)
 
         # Assert
         self.assertIs(items, result)
@@ -261,9 +259,10 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
         items = _make_tree([("r", None), ("a", 0)])
         called = []
         plugin = _TestPropertyOnlyFilterPlugin(predicate, category=FilterCategory.OTHER, filter_active=False)
+        predicates, _ = StageManagerUtils.build_category_predicates([plugin])
 
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin])
+        result = StageManagerUtils.filter_items_by_category(items, predicates)
 
         # Assert
         self.assertEqual(items, result)
@@ -274,10 +273,9 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
             with self.subTest(title=f"category={category.value}"):
                 # Arrange: named filter categories use OR composition across sibling filters
                 items = _make_tree([("root", None), ("a", 0), ("b", 0), ("c", 0)])
-                plugin_1 = _TestFilterPlugin(lambda item: item.identifier == "a", category=category)
-                plugin_2 = _TestFilterPlugin(lambda item: item.identifier == "b", category=category)
+                predicates = [lambda item: item.identifier == "a", lambda item: item.identifier == "b"]
                 # Act
-                result = StageManagerUtils.filter_items_by_category(items, [plugin_1, plugin_2])
+                result = StageManagerUtils.filter_items_by_category(items, {category: predicates})
 
                 # Assert
                 self.assertEqual({items[0], items[1], items[2]}, set(result))
@@ -285,10 +283,9 @@ class TestStageManagerUtils(omni.kit.test.AsyncTestCase):
     async def test_filter_items_by_category_other_category_intersects_sibling_filter_results(self):
         # Arrange: OTHER is the generic AND category
         items = _make_tree([("root", None), ("a", 0), ("b", 0), ("c", 0)])
-        plugin_1 = _TestFilterPlugin(lambda item: item.identifier in ("a", "b"), category=FilterCategory.OTHER)
-        plugin_2 = _TestFilterPlugin(lambda item: item.identifier == "b", category=FilterCategory.OTHER)
+        predicates = [lambda item: item.identifier in ("a", "b"), lambda item: item.identifier == "b"]
         # Act
-        result = StageManagerUtils.filter_items_by_category(items, [plugin_1, plugin_2])
+        result = StageManagerUtils.filter_items_by_category(items, {FilterCategory.OTHER: predicates})
 
         # Assert
         self.assertEqual({items[0], items[2]}, set(result))

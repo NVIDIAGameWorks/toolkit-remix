@@ -61,7 +61,8 @@ The Layers panel offers the following functionalities:
 
 ```{tip}
 The scroll bar at the bottom of each panel allows for both horizontal scrolling and vertical resizing of individual
-panels, enabling users to view more of the panel's content.
+panels, enabling users to view more of the panel's content. In the Selection panel, the bar only resizes the panel
+vertically. Long names in the Selection panel are shortened with an ellipsis.
 ```
 
 ***

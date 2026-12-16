@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 
 import omni.kit.app
 import omni.kit.commands
 import omni.ui as ui
 import omni.usd as usd
-from carb.input import KEYBOARD_MODIFIER_FLAG_CONTROL, KeyboardInput, MouseEventType
+from carb.input import KEYBOARD_MODIFIER_FLAG_CONTROL, KEYBOARD_MODIFIER_FLAG_SHIFT, KeyboardInput, MouseEventType
 from carb.settings import get_settings
 from lightspeed.common.constants import PARTICLE_SCHEMA_NAME
 from lightspeed.common.constants import LayoutFiles as _LayoutFiles
@@ -42,6 +43,7 @@ from lightspeed.trex.contexts.setup import Contexts
 from lightspeed.trex.properties_pane.widget import AssetReplacementsPane as _AssetReplacementsPane
 from lightspeed.trex.utils.widget.quicklayout import load_layout, subscribe_layout_loaded
 from omni.flux.custom_tags.core import CustomTagsCore as _CustomTagsCore
+from omni.flux.prim_name.core import get_prim_name_core_instance as _get_prim_name_core_instance
 from omni.flux.stage_manager.core import get_instance as _get_stage_manager_core_instance
 from omni.flux.utils.widget.resources import get_quicklayout_config as _get_quicklayout_config
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
@@ -51,7 +53,7 @@ from omni.kit.test_suite.helpers import open_stage
 from omni.kit.ui_test.query import WidgetRef
 from omni.kit.ui_test import Vec2
 from omni.kit.ui_test.input import emulate_mouse
-from pxr import Sdf, Usd, UsdShade
+from pxr import Gf, Sdf, Usd, UsdShade, UsdSkel
 
 
 _MESH_TAB_SELECTION_PATHS = {
@@ -102,6 +104,29 @@ _LIGHT_FILTER_SELECTION_PATHS = _LIGHT_PRIM_PATHS | {
 _TARGET_MESH_PATH = "/RootNode/meshes/mesh_FEE1DEADF00D0001/mesh"
 _TARGET_MESH_INSTANCE_PATH = "/RootNode/instances/inst_FEE1DEADF00D0001_0/mesh"
 _EDITOR_WORKFLOW_TIMEOUT_SECONDS = 30
+
+
+def _find_row_name_labels(prim_path: str) -> list[WidgetRef]:
+    """Return the visible Stage Manager name labels of a prim row.
+
+    On the Meshes tab, the virtual header for `mesh_HASH/mesh` shows `mesh_HASH`. Use that path only on the Meshes tab
+    and only when no row shows the prim path. On other tabs, `mesh_HASH` is a separate Xform row.
+    """
+    labels = [
+        label
+        for label in ui_test.find_all(f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*].identifier=='nickname_field'")
+        if label.widget.visible
+    ]
+    rows = [label for label in labels if label.widget.tooltip == prim_path]
+    if rows:
+        return rows
+    path = Sdf.Path(prim_path)
+    if path.name != "mesh" or path.GetParentPath().GetParentPath() != Sdf.Path("/RootNode/meshes"):
+        return rows
+    interaction = _get_stage_manager_core_instance().get_active_interaction()
+    if interaction is None or interaction.name != "RemixAllMeshesInteractionPlugin":
+        return rows
+    return [label for label in labels if label.widget.tooltip == str(path.GetParentPath())]
 
 
 class TestStageManagerPropertiesInteraction(AsyncTestCase):
@@ -201,22 +226,24 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
 
         return interaction.tree.model.find_items(matches_tag)
 
+    async def _get_stage_manager_search_field(self):
+        """Wait for the active tab's Search field."""
+        search_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/StringField[*].identifier=='search_field'"
+        for _ in range(80):
+            search_fields = [field for field in ui_test.find_all(search_selector) if field.widget.visible]
+            if search_fields:
+                return search_fields[0]
+            await ui_test.wait_n_updates(1)
+        self.fail("Stage Manager search field was not visible")
+        return None
+
     async def _set_stage_manager_search(self, value: str):
         """Enter a Stage Manager search value.
 
         Args:
             value: Search value to enter.
         """
-        search_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/StringField[*].identifier=='search_field'"
-        for _ in range(80):
-            search_fields = [field for field in ui_test.find_all(search_selector) if field.widget.visible]
-            if search_fields:
-                break
-            await ui_test.wait_n_updates(1)
-        else:
-            self.fail("Stage Manager search field was not visible")
-
-        search_field = search_fields[0]
+        search_field = await self._get_stage_manager_search_field()
         if value:
             await search_field.input(
                 value,
@@ -282,7 +309,6 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
         """Enter a search and wait for its observable result."""
         await self._set_stage_manager_search(value)
 
-        row_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*].identifier=='nickname_field'"
         frame_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/ScrollingFrame[*].name=='TreePanelBackground'"
         overview_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*]"
         for _ in range(120):
@@ -293,11 +319,7 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
                 await ui_test.human_delay()
                 continue
 
-            rows = [
-                row
-                for row in ui_test.find_all(row_selector)
-                if row.widget.visible and row.widget.tooltip == target_path
-            ]
+            rows = _find_row_name_labels(target_path)
             frames = [frame for frame in ui_test.find_all(frame_selector) if frame.widget.visible]
             for row in rows:
                 row_center = row.position + (row.size / 2)
@@ -405,9 +427,8 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
         Returns:
             The action icon aligned with the requested row, or None.
         """
-        row_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*].identifier=='nickname_field'"
         icon_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/Image[*].identifier=='{identifier}'"
-        rows = [row for row in ui_test.find_all(row_selector) if row.widget.visible and row.widget.tooltip == prim_path]
+        rows = _find_row_name_labels(prim_path)
         if not rows:
             return None
         row_center_y = rows[0].position.y + (rows[0].size.y / 2)
@@ -1153,6 +1174,299 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
         await self._input_stage_manager_search("", target_path)
         await self._wait_for_usd_selection([target_path])
 
+    async def __wait_for_search_model(self, interaction):
+        """Wait for tab refresh and selection synchronization to finish."""
+        async with asyncio.timeout(30):
+            while True:
+                tasks = (interaction._update_items_task, interaction._model_refresh_task)
+                for task in tasks:
+                    if task is None:
+                        continue
+                    try:
+                        await asyncio.shield(task)
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling() or task in (
+                            interaction._update_items_task,
+                            interaction._model_refresh_task,
+                        ):
+                            raise
+                        break
+                else:
+                    await interaction._tree_widget.wait_for_model_change_sync()
+                    if tasks == (interaction._update_items_task, interaction._model_refresh_task):
+                        return
+
+    @asynccontextmanager
+    async def __search_projection(self, interaction):
+        """Wait for a user action to publish its replacement proxy projection."""
+        publication = asyncio.Event()
+
+        def on_model_changed(_model, item):
+            if item is None:
+                publication.set()
+
+        subscription = interaction.tree.model.subscribe_item_changed_fn(on_model_changed)
+        try:
+            async with asyncio.timeout(30):
+                yield
+                await publication.wait()
+                await self.__wait_for_search_model(interaction)
+        finally:
+            del subscription
+
+    @asynccontextmanager
+    async def __tab_search(self, interaction):
+        """Commit queries and restore the previous query while the tab is still active."""
+        await self.__wait_for_search_model(interaction)
+        plugin = next(plugin for plugin in interaction.filters if plugin.name == "SearchFilterPlugin")
+        original = plugin.search_term
+
+        async def search(query):
+            if plugin.search_term != query:
+                async with self.__search_projection(interaction):
+                    await self._set_stage_manager_search(query)
+                self.assertEqual(plugin.search_term, query)
+
+        try:
+            await search("")
+            yield search
+        finally:
+            await search(original)
+
+    async def __assert_search_labels(self, model, path, text, count=1, *, prefix=""):
+        """Compare the projected rows with the fields rendered for their naming paths."""
+        rows = [proxy.original_tree_item for proxy in model.get_items_by_path(path)]
+        rendered_name = f"{prefix}/{text}" if prefix else text
+        self.assertEqual([row.display_name for row in rows], [rendered_name] * count)
+        name_paths = {str(row.name_path or row.data.GetPath()) for row in rows}
+        async with asyncio.timeout(30):
+            while True:
+                labels = [
+                    label
+                    for name_path in name_paths
+                    for label in _find_row_name_labels(name_path)
+                    if label.size.x > 0 and label.size.y > 0 and label.widget.text == text
+                ]
+                if len(labels) == count:
+                    break
+                await ui_test.human_delay()
+        if prefix:
+            prefix_labels = ui_test.find_all(f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*]")
+            for label in labels:
+                center = label.position.y + label.size.y / 2
+                aligned = [
+                    ref.widget.text
+                    for ref in prefix_labels
+                    if ref.widget.visible
+                    and ref.widget.name in ("PrimNamePrefix", "PrimNamePrefixWithNickname")
+                    and ref.position.y <= center <= ref.position.y + ref.size.y
+                ]
+                self.assertEqual(aligned, [prefix, "/"])
+        return rows, labels
+
+    def __create_search_fixtures(self, stage, reference_path, skeleton_path):
+        """Add a material subset reference and a skeleton with pathless joint rows."""
+        success, _ = omni.kit.commands.execute(
+            "CreateReference",
+            usd_context=usd.get_context(""),
+            path_to=reference_path,
+            asset_path=_get_test_data("usd/project_example/ingested_assets/output/good/cube_subsets.usda"),
+        )
+        self.assertTrue(success)
+        UsdSkel.Root.Define(stage, Sdf.Path(skeleton_path).GetParentPath())
+        skeleton = UsdSkel.Skeleton.Define(stage, skeleton_path)
+        skeleton.CreateJointsAttr(["root", "root/SearchJoint", "root/SearchJoint/OtherLeaf", "root/SearchJointExtra"])
+        skeleton.CreateBindTransformsAttr([Gf.Matrix4d(1)] * 4)
+        skeleton.CreateRestTransformsAttr([Gf.Matrix4d(1)] * 4)
+
+    async def __assert_skeleton_search_labels(self, interaction, path):
+        """Search pathless joints and preserve only the ancestors of matching rows."""
+        model = interaction.tree.model
+        async with self.__tab_search(interaction) as search:
+            # A matching skeleton does not bring along its joints. A matching joint retains its ancestors.
+            for term, expected in (
+                ("^SearchSkeleton$", set()),
+                ("^searchjoint$", {"root", "SearchJoint"}),
+                ("OtherLeaf", {"root", "SearchJoint", "OtherLeaf"}),
+            ):
+                await search(term)
+                joints = model.find_items(lambda item: item.original_tree_item.path is None)
+                self.assertEqual({item.original_tree_item.display_name for item in joints}, expected, term)
+                self.assertTrue(model.get_items_by_path(path), term)
+
+    async def __assert_mesh_search_labels(self, interaction, mesh_path, instance_path, names):
+        """Search the rendered header and the composed name of a captured instance child."""
+        model = interaction.tree.model
+        header_path = Sdf.Path(mesh_path).GetParentPath()
+        header_name = header_path.name
+        child_path = f"{instance_path}/mesh"
+
+        async with self.__tab_search(interaction) as search:
+            # Find the displayed nickname prefix and select the row at its original USD path.
+            await search("searchfixturedoor_0/mesh")
+            _, labels = await self.__assert_search_labels(model, child_path, "mesh", prefix="SearchFixtureDoor_0")
+            await labels[0].click()
+            await ui_test.human_delay()
+            await self._wait_for_usd_selection([child_path])
+
+            # Browse the instance by its unchanged USD path with nicknames hidden.
+            names.toggle_global()
+            await search(child_path)
+            await self.__assert_search_labels(model, child_path, "mesh", prefix=Sdf.Path(instance_path).name)
+            await search("searchfixturedoor_0/mesh")
+            self.assertEqual(model.get_item_children(None), [])
+            names.toggle_global()
+
+            # The header shows the same capture-root nickname as the instance prefix.
+            await search("^SearchFixtureDoor$")
+            await self.__assert_search_labels(model, mesh_path, "SearchFixtureDoor")
+            names.toggle_local(header_path)
+            await search(f"^{header_name}$")
+            await self.__assert_search_labels(model, mesh_path, header_name)
+
+    async def __assert_material_search_labels(self, interaction, path, names):
+        """Search duplicate rows, edit their shared nickname, and toggle its visibility."""
+        model = interaction.tree.model
+        nickname = "SearchFixtureSubset"
+        prefix = Sdf.Path(path).GetParentPath().name
+        async with self.__tab_search(interaction) as search:
+            # Find both occurrences by their visible nickname and save their canonical identities.
+            self.assertTrue(names.set_nickname(path, nickname))
+            await search(f"{prefix}/{nickname}")
+            rows, _ = await self.__assert_search_labels(model, path, nickname, count=2, prefix=prefix)
+            self.assertNotEqual(rows[0].parent.path, rows[1].parent.path)
+
+            # Search the original name and verify filtering reused both canonical rows.
+            names.toggle_local(path)
+            await search("SubsetCube")
+            restored, _ = await self.__assert_search_labels(model, path, "SubsetCube", count=2, prefix=prefix)
+            self.assertEqual({id(row) for row in restored}, {id(row) for row in rows})
+
+    async def test_search_matches_model_names_across_tabs_and_nickname_changes(self):
+        """Search by what real Stage Manager rows render as nickname visibility changes."""
+        interaction = await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
+        await self.__wait_for_search_model(interaction)
+        names = _get_prim_name_core_instance("")
+        original_visibility = names.is_global_display_on()
+        mesh_path = "/RootNode/meshes/mesh_0AB745B8BEE1F16B/mesh"
+        instance_path = "/RootNode/instances/inst_0AB745B8BEE1F16B_0"
+        reference_path = "/RootNode/meshes/mesh_FEE1DEADF00D0001/ref_phase_one_names"
+        skeleton_path = "/RootNode/SearchRig/SearchSkeleton"
+        try:
+            # Create real rows to search and nickname the capture root used by the instance prefix.
+            if not original_visibility:
+                names.toggle_global()
+            async with self.__search_projection(interaction):
+                self.__create_search_fixtures(usd.get_context("").get_stage(), reference_path, skeleton_path)
+            self.assertTrue(names.set_nickname(Sdf.Path(mesh_path).GetParentPath(), "SearchFixtureDoor"))
+
+            # Restore the Prims query and its filtered rows after searching in Lights.
+            light_path = "/RootNode/instances/inst_FEE1DEADF00D0001_0/TransferWorkflowLight"
+            prims = await self._select_stage_manager_tab("Prims", "RemixAllPrimsInteractionPlugin")
+            async with self.__tab_search(prims) as search_prims:
+                self.assertTrue(prims.tree.model.get_items_by_path(light_path))
+                await search_prims("mesh")
+                try:
+                    lights = await self._select_stage_manager_tab("Lights", "RemixAllLightsInteractionPlugin")
+                    async with self.__tab_search(lights) as search_lights:
+                        await search_lights("TransferWorkflowLight")
+                        rows = lights.tree.model.get_items_by_path(light_path)
+                        self.assertEqual(
+                            [row.original_tree_item.display_name for row in rows], ["TransferWorkflowLight"]
+                        )
+                finally:
+                    await self._select_stage_manager_tab("Prims", "RemixAllPrimsInteractionPlugin")
+
+                await self.__wait_for_search_model(prims)
+                field = await self._get_stage_manager_search_field()
+                self.assertEqual(field.widget.model.get_value_as_string(), "mesh")
+                rows = prims.tree.model.get_items_by_path(mesh_path)
+                self.assertEqual([row.original_tree_item.display_name for row in rows], ["mesh"])
+                self.assertFalse(prims.tree.model.get_items_by_path(light_path))
+
+            # Check pathless joints, composed mesh names, and duplicate material rows.
+            interaction = await self._select_stage_manager_tab("Skeletons", "RemixAllSkeletonsInteractionPlugin")
+            await self.__assert_skeleton_search_labels(interaction, skeleton_path)
+            interaction = await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
+            await self.__assert_mesh_search_labels(interaction, mesh_path, instance_path, names)
+            interaction = await self._select_stage_manager_tab("Materials", "RemixAllMaterialsInteractionPlugin")
+            await self.__assert_material_search_labels(interaction, f"{reference_path}/SubsetCube", names)
+        finally:
+            # A global change clears the path visibility override left by the Materials check.
+            names.toggle_global()
+            if names.is_global_display_on() != original_visibility:
+                names.toggle_global()
+
+    async def test_active_search_applies_again_after_nickname_change(self):
+        """Apply the active Meshes search again after a nickname edit in the Selection Tree."""
+        asset_path = "/RootNode/meshes/mesh_0AB745B8BEE1F16B"
+        mesh_path = f"{asset_path}/mesh"
+        instance_path = "/RootNode/instances/inst_0AB745B8BEE1F16B_0/mesh"
+        old_nickname = "QA Mesh"
+        query = "QA Search"
+        usd_context = usd.get_context("")
+        stage = usd_context.get_stage()
+        names = _get_prim_name_core_instance("")
+        interaction = await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
+        model = interaction.tree.model
+
+        # Show the asset's nickname and select its instance to expose the asset in the Selection Tree.
+        if not names.is_global_display_on():
+            names.toggle_global()
+        if not names.is_nickname_shown(asset_path):
+            names.toggle_local(asset_path)
+        try:
+            self.assertTrue(names.set_nickname(asset_path, old_nickname))
+            async with self.__tab_search(interaction) as search:
+                usd_context.get_selection().set_selected_prim_paths([instance_path], False)
+                await self._wait_for_usd_selection([instance_path])
+
+                # Submit a query that does not match the current nickname.
+                await search(query)
+                self.assertEqual(model.visible_items_count, 0)
+
+                # Save the new nickname in the Selection Tree. Do not submit the search again.
+                selector = f"{_WindowNames.PROPERTIES.value}//Frame/**"
+                for _ in range(120):
+                    asset_row = next(
+                        (
+                            row
+                            for row in ui_test.find_all(f"{selector}/Label[*].identifier=='item_asset'")
+                            if row.widget.visible
+                            and row.widget.tooltip == asset_path
+                            and row.widget.text == old_nickname
+                        ),
+                        None,
+                    )
+                    if asset_row:
+                        break
+                    await ui_test.human_delay()
+                else:
+                    self.fail(f"Selection Tree did not show {asset_path} as {old_nickname!r}")
+
+                await ui_test.emulate_mouse_move_and_click(asset_row.center, double=True)
+                await ui_test.human_delay()
+                await ui_test.emulate_keyboard_press(KeyboardInput.HOME)
+                await ui_test.emulate_keyboard_press(KeyboardInput.END, KEYBOARD_MODIFIER_FLAG_SHIFT)
+                await ui_test.emulate_char_press(query)
+                await ui_test.emulate_keyboard_press(KeyboardInput.ENTER)
+                await ui_test.human_delay()
+                self.assertEqual(names.get_nickname(asset_path), query, "Selection Tree did not save the nickname")
+
+                # Wait for the published result. Kit can retain widgets for rows that the query removes.
+                for _ in range(120):
+                    if model.get_items_by_path(mesh_path):
+                        break
+                    await ui_test.human_delay()
+                else:
+                    self.fail(f"Active Meshes search did not show {asset_path} as {query!r} after the nickname changed")
+                await self.__assert_search_labels(model, mesh_path, query)
+                self.assertFalse(model.get_items_by_path(_TARGET_MESH_PATH), "Search showed an unrelated mesh")
+        finally:
+            # Remove the nickname from the fixture's root layer after the search scope restores the query.
+            with Usd.EditContext(stage, stage.GetRootLayer()):
+                stage.GetPrimAtPath(asset_path).RemoveProperty("nickname")
+
     async def test_ctrl_a_with_mouse_outside_stage_manager_selects_all_mesh_tab_prims(self):
         """Select the active tab's published items after the pointer leaves its frame."""
         await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
@@ -1464,3 +1778,45 @@ class TestStageManagerPropertiesInteraction(AsyncTestCase):
             await ui_test.wait_n_updates(2)
         else:
             self.fail(f"Stage Manager did not refresh {tag_name} membership for {selection_prim_path}")
+
+    async def test_nickname_editor_keeps_draft_when_another_nickname_changes(self):
+        """Keep the typed text in an open nickname editor when another nickname changes."""
+        # Arrange
+        interaction = await self._select_stage_manager_tab("Meshes", "RemixAllMeshesInteractionPlugin")
+        for _ in range(3):  # Expand the nested levels as they appear
+            for item in interaction.tree.model.find_items(lambda _item: True):
+                interaction._tree_widget.set_expanded(item, True, False)
+            await ui_test.human_delay(10)
+        stage = usd.get_context().get_stage()
+        light = stage.GetPrimAtPath("/RootNode/lights/light_0FBF0D906770A019")
+        # Author the nickname first, so that the edit below changes a value and does not create the root-layer spec.
+        with Usd.EditContext(stage, stage.GetRootLayer()):
+            light_nickname = light.CreateAttribute("nickname", Sdf.ValueTypeNames.String, custom=True)
+            light_nickname.Set("Light")
+        await ui_test.human_delay(10)
+
+        label_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/Label[*].identifier=='nickname_field'"
+        editor_selector = f"{_WindowNames.STAGE_MANAGER}//Frame/**/StringField[*].identifier=='nickname_field'"
+        editor = None
+        for label in reversed([label for label in ui_test.find_all(label_selector) if label.widget.visible]):
+            await label.double_click()
+            await ui_test.human_delay(5)
+            editors = [field for field in ui_test.find_all(editor_selector) if field.widget.visible]
+            if editors:
+                editor = editors[0]
+                break
+        self.assertIsNotNone(editor, "No editable Stage Manager row opened an editor")
+        editor.widget.model.set_value("Draft")
+
+        # Act
+        with Usd.EditContext(stage, stage.GetRootLayer()):
+            light_nickname.Set("Renamed Light")
+        await ui_test.human_delay(30)
+
+        # Assert
+        values = [
+            field.widget.model.get_value_as_string()
+            for field in ui_test.find_all(editor_selector)
+            if field.widget.visible
+        ]
+        self.assertEqual(["Draft"], values)

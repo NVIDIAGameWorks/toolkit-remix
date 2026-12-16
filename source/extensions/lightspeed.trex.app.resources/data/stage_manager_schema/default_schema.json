@@ -46,10 +46,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -179,10 +175,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -312,10 +304,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -430,10 +418,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -554,10 +538,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -703,10 +683,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },
@@ -835,10 +811,6 @@
                     {
                         "use_name": true,
                         "start": "remix_category:"
-                    },
-                    {
-                        "use_name": true,
-                        "start": "nickname"
                     }
                 ]
             },

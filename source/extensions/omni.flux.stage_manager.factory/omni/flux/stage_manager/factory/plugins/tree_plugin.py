@@ -34,19 +34,20 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import omni.kit.context_menu
 from omni import ui, usd
+from omni.flux.prim_name.widget import UsdPrimNameField as _UsdPrimNameField
 from omni.flux.utils.common.menus import Menu as _Menu
 from omni.flux.utils.common.menus import MenuGroup as _MenuGroup
 from omni.flux.utils.common.task_budget import WorkerYieldBudget
 from omni.flux.utils.widget.tree_widget import TreeDelegateBase as _TreeDelegateBase
 from omni.flux.utils.widget.tree_widget import TreeItemBase as _TreeItemBase
 from omni.flux.utils.widget.tree_widget import TreeModelBase as _TreeModelBase
-from omni.flux.utils.widget.usd.prims.string_field import UsdPrimNameField as _UsdPrimNameField
 from pydantic import Field
 
 from ..items import StageManagerItem as _StageManagerItem
 from ..utils import StageManagerUtils as _StageManagerUtils
 from .base import StageManagerPluginBase as _StageManagerPluginBase
 from .filter_plugin import StageManagerFilterPlugin as _StageManagerFilterPlugin
+from .filter_plugin import StageManagerViewFilterPlugin as _StageManagerViewFilterPlugin
 
 if TYPE_CHECKING:
     from pxr import Usd
@@ -62,27 +63,26 @@ class StageManagerTreeItem(_TreeItemBase):
     A TreeView item used in TreeView models
 
     Args:
-        display_name: The string to display in the TreeView
+        display_name: Stable construction-time name for the row.
         data: The data associated with the item
         tooltip: The tooltip to display when hovering over the item
-        display_name_ancestor: A string to prepend to the display name with
     """
+
+    prefix_depth = 0
 
     def __init__(
         self,
         display_name: str,
         data: Any,
         tooltip: str = "",
-        display_name_ancestor: str | None = None,
         path: str | None = None,
         **kwargs,
     ):
         """Initialize a Stage Manager tree item."""
         super().__init__(**kwargs)
-        self._display_name = display_name
+        self._identity_name = display_name
         self._tooltip = tooltip
         self._data = data
-        self._display_name_ancestor = display_name_ancestor
         self._path = path
 
         self._parent = None
@@ -96,12 +96,11 @@ class StageManagerTreeItem(_TreeItemBase):
         default_attr = super().default_attr
         default_attr.update(
             {
-                "_display_name": None,
+                "_identity_name": None,
                 "_tooltip": None,
                 "_data": None,
                 "_path": None,
                 "_parent_name": None,
-                "_nickname_field": None,
                 "_proxy": None,
             }
         )
@@ -121,18 +120,14 @@ class StageManagerTreeItem(_TreeItemBase):
         return False
 
     @property
-    def display_name(self) -> str:
-        """
-        The display name for the item. Can be used by the widgets
-        """
-        return self._display_name
+    def identity_name(self) -> str:
+        """Return the stable name used for tree identity."""
+        return self._identity_name
 
     @property
-    def display_name_ancestor(self) -> str:
-        """
-        The display name of the item's ancestor. Can be used for sorting
-        """
-        return self._display_name_ancestor
+    def display_name(self) -> str:
+        """Return the rendered label for this row."""
+        return self.identity_name
 
     @property
     def tooltip(self) -> str:
@@ -166,7 +161,7 @@ class StageManagerTreeItem(_TreeItemBase):
         name_parts = []
         item = self
         while item:
-            name_parts.append(item.display_name)
+            name_parts.append(item.identity_name)
             item = item.parent
 
         name_parts.reverse()
@@ -201,28 +196,21 @@ class StageManagerTreeItem(_TreeItemBase):
         """
         return None
 
-    @property
-    def show_nickname_key(self) -> str:
-        """
-        Key for the carb.settings key to store the show_nickname override
-        """
-        return f"{str(self.__hash__())}_show_nickname"
+    def build_widget(self, context_name: str = ""):
+        """Build the UsdPrimNameField widget for this item.
 
-    @property
-    def nickname_field(self) -> _UsdPrimNameField | None:
-        """The live UsdPrimNameField widget for this item, if built."""
-        return self._nickname_field
-
-    def build_widget(self):
-        """Build the UsdPrimNameField widget for this item."""
+        Args:
+            context_name: The name of the USD context that holds the stage of the item.
+        """
         if not self._data or not self._data.IsValid():
             return
         with ui.HStack(spacing=0, height=0):
-            self._nickname_field = _UsdPrimNameField(
-                prim=self._data,
-                editable_check_fn=self.is_prim_editable,
-                field_id=self.show_nickname_key,
-                show_display_name_ancestor=bool(self._display_name_ancestor),
+            _UsdPrimNameField(
+                prim_path=self._data.GetPath(),
+                context_name=context_name,
+                identifier="nickname_field",
+                enabled=self.is_prim_editable(self._data),
+                prefix_depth=self.prefix_depth,
             )
 
     def is_prim_editable(self, prim: Usd.Prim) -> bool:
@@ -236,7 +224,7 @@ class StageManagerTreeItem(_TreeItemBase):
 
     def __eq__(self, other):
         if isinstance(other, StageManagerTreeItem):
-            return self.display_name == other.display_name and self.data == other.data
+            return self.long_display_path_name == other.long_display_path_name and self.data == other.data
         return False
 
     def __hash__(self):
@@ -313,7 +301,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
         super().__init__()
 
         self._context_items: list[_StageManagerItem] = []
-        self._user_filter_plugins: list[_StageManagerFilterPlugin] = []
+        self._user_filter_plugins: list[_StageManagerFilterPlugin | _StageManagerViewFilterPlugin] = []
         self._column_count = 0
         self._selection: list[StageManagerTreeItemProxy] = []
         self._items_by_path: dict[str, list[StageManagerTreeItemProxy]] = {}
@@ -620,7 +608,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
     def get_item_value_model_count(self, item: StageManagerTreeItemProxy):
         return self.column_count
 
-    def add_user_filter_plugins(self, value: list[_StageManagerFilterPlugin]):
+    def add_user_filter_plugins(self, value: Iterable[_StageManagerFilterPlugin | _StageManagerViewFilterPlugin]):
         """
         Extend the filter plugins to apply to the items during filtering
         """
@@ -633,10 +621,8 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
         self._user_filter_plugins.clear()
 
     def sort_items(self, items, sort_children: bool = True):
-        """
-        Sort the tree items in alphabetical order
-        """
-        items.sort(key=lambda x: (x.display_name, x.display_name_ancestor or ""))
+        """Sort the tree items by their rendered labels."""
+        items.sort(key=lambda item: item.display_name)
         if sort_children:
             for item in items:
                 self.sort_items(item.children)
@@ -665,7 +651,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
     def _prepare_refresh_result(
         self,
         context_items: list[_StageManagerItem],
-        user_filter_plugins: list[_StageManagerFilterPlugin],
+        user_filter_plugins: list[_StageManagerFilterPlugin | _StageManagerViewFilterPlugin],
         cancel_event: threading.Event,
     ) -> TreeRefreshResult | None:
         """Build canonical items and the visible proxy projection for one refresh.
@@ -733,7 +719,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
         self,
         canonical_root_items: list[StageManagerTreeItem],
         context_items: list[_StageManagerItem],
-        user_filter_plugins: list[_StageManagerFilterPlugin],
+        user_filter_plugins: list[_StageManagerFilterPlugin | _StageManagerViewFilterPlugin],
         cancel_event: threading.Event,
         canonical_items: list[StageManagerTreeItem] | None = None,
     ) -> tuple | None:
@@ -743,23 +729,26 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
             if canonical_items is None:
                 return None
 
+        category_predicates, view_predicate = _StageManagerUtils.build_category_predicates(
+            user_filter_plugins, cancel_event
+        )
+        if cancel_event.is_set():
+            return None
+
         filtered_items = context_items
-        if user_filter_plugins:
+        visible_paths = None
+        if category_predicates:
             filtered_items = _StageManagerUtils.filter_items_by_category(
-                context_items,
-                user_filter_plugins,
-                cancel_event,
+                context_items, category_predicates, cancel_event
             )
             if filtered_items is None or cancel_event.is_set():
                 return None
+            visible_paths = {str(item.data.GetPath()) for item in filtered_items}
 
-        visible_paths = {str(item.data.GetPath()) for item in filtered_items} if user_filter_plugins else set()
+        if cancel_event.is_set():
+            return None
         projection = self._project_item_proxies(
-            canonical_items,
-            canonical_root_items,
-            visible_paths,
-            bool(user_filter_plugins),
-            cancel_event,
+            canonical_items, canonical_root_items, visible_paths, view_predicate, cancel_event
         )
         if projection is None or cancel_event.is_set():
             return None
@@ -794,7 +783,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
     def _create_item_proxies(
         root_items: list[StageManagerTreeItem], cancel_event: threading.Event
     ) -> list[StageManagerTreeItem] | None:
-        """Create one proxy per canonical item and return traversal order, or ``None`` when cancelled."""
+        """Create each canonical item's proxy, or return ``None`` when cancelled."""
         canonical_items = []
         item_stack = list(reversed(root_items))
         while item_stack:
@@ -812,40 +801,41 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
     def _project_item_proxies(
         canonical_items: list[StageManagerTreeItem],
         canonical_root_items: list[StageManagerTreeItem],
-        visible_paths: set[str],
-        filters_active: bool,
+        visible_paths: set[str] | None,
+        view_predicate: Callable[[StageManagerTreeItem], bool] | None,
         cancel_event: threading.Event,
     ) -> tuple | None:
-        """Return visible proxy roots, links, lookups, and visible item counts, or ``None`` when cancelled."""
+        """Project context-eligible matches and their ancestors, or return None on cancellation."""
         worker_yield_budget = WorkerYieldBudget()
-        matched_branch_proxies = set()
-        if filters_active:
+        context_eligible_proxies = set()
+        if visible_paths is not None:
+            # Pathless rows inherit eligibility only from direct context matches and their pathless descendants.
             for item in canonical_items:
                 if cancel_event.is_set():
                     return None
-                proxy = item.proxy
-                parent_proxy = item.parent.proxy if item.parent is not None else None
-                if item.path in visible_paths or (item.path is None and parent_proxy in matched_branch_proxies):
-                    matched_branch_proxies.add(proxy)
+                if item.path in visible_paths or (
+                    item.path is None and item.parent is not None and item.parent.proxy in context_eligible_proxies
+                ):
+                    context_eligible_proxies.add(item.proxy)
                 worker_yield_budget.checkpoint()
 
-        visible_proxies = set()
         visible_children_by_proxy = {}
         for item in reversed(canonical_items):
             if cancel_event.is_set():
                 return None
 
             proxy = item.proxy
-            visible_children = [child.proxy for child in item.children if child.proxy in visible_proxies]
+            context_eligible = visible_paths is None or proxy in context_eligible_proxies
+            # A context ancestor can still match even when its children fail the view predicate.
+            if context_eligible and visible_paths is not None and item.parent is not None:
+                context_eligible_proxies.add(item.parent.proxy)
+            direct_match = context_eligible and (view_predicate is None or view_predicate(item))
+            visible_children = [child.proxy for child in item.children if child.proxy in visible_children_by_proxy]
+            if direct_match or visible_children:
+                visible_children_by_proxy[proxy] = visible_children
             worker_yield_budget.checkpoint()
 
-            if filters_active and proxy not in matched_branch_proxies and not visible_children:
-                continue
-
-            visible_proxies.add(proxy)
-            visible_children_by_proxy[proxy] = visible_children
-
-        root_items = [item.proxy for item in canonical_root_items if item.proxy in visible_proxies]
+        root_items = [item.proxy for item in canonical_root_items if item.proxy in visible_children_by_proxy]
 
         items_by_path: dict[str, list[StageManagerTreeItemProxy]] = {}
         item_by_hash: dict[int, StageManagerTreeItemProxy] = {}
@@ -856,7 +846,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
 
             item = canonical_item.proxy
             worker_yield_budget.checkpoint()
-            if item not in visible_proxies:
+            if item not in visible_children_by_proxy:
                 continue
 
             if not canonical_item.is_virtual:
@@ -875,7 +865,7 @@ class StageManagerTreeModel(_TreeModelBase[StageManagerTreeItemProxy]):
             visible_children_by_proxy,
             items_by_path,
             item_by_hash,
-            len(visible_proxies),
+            len(visible_children_by_proxy),
             visible_non_virtual_items_count,
         )
 

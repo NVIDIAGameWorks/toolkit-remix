@@ -38,7 +38,6 @@ class SkeletonTreeItem(_VirtualGroupsItem):
         display_name: str,
         data: Usd.Prim | None,
         tooltip: str = "",
-        display_name_ancestor: str | None = None,
         skel_root: Usd.Prim | None = None,
         skel_prim: Usd.Prim | None = None,
         bound_prim: Usd.Prim | None = None,
@@ -50,13 +49,12 @@ class SkeletonTreeItem(_VirtualGroupsItem):
             display_name: The name to display in the Tree
             data: The prim associated with the skeleton. This should NOT BE SET for virtual groups
             tooltip: The tooltip to display when hovering an item in the Tree
-            display_name_ancestor: A string to prepend to the display name with
             skel_root: The root prim of the skeleton
             skel_prim: The skeleton prim
             bound_prim: The mesh prim bound to the skeleton if applicable
         """
 
-        super().__init__(display_name, data, tooltip=tooltip, display_name_ancestor=display_name_ancestor)
+        super().__init__(display_name, data, tooltip=tooltip)
         self._skel_root = skel_root
         self._skel_prim = skel_prim
         self._bound_prim = bound_prim
@@ -99,7 +97,6 @@ class SkeletonJointItem(SkeletonTreeItem):
         data: Usd.Prim | None,
         index: int,
         tooltip: str = "",
-        display_name_ancestor: str | None = None,
         skel_root: Usd.Prim | None = None,
         skel_prim: Usd.Prim | None = None,
         bound_prim: Usd.Prim | None = None,
@@ -108,7 +105,6 @@ class SkeletonJointItem(SkeletonTreeItem):
             display_name,
             data,
             tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
             skel_root=skel_root,
             skel_prim=skel_prim,
             bound_prim=bound_prim,
@@ -201,7 +197,6 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
         display_name: str,
         data: Usd.Prim | None,
         tooltip: str = "",
-        display_name_ancestor: str = "",
         skel_root: Usd.Prim | None = None,
         skel_prim: Usd.Prim | None = None,
         long_name: str = "",
@@ -217,7 +212,6 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
             display_name: The name to display in the tree
             data: The USD prim (None for virtual groups)
             tooltip: Tooltip text for the item
-            display_name_ancestor: Ancestor path prefix for display
             skel_root: The skeleton root prim
             skel_prim: The skeleton prim
             long_name: Full joint path used as cache key for recycling
@@ -242,26 +236,14 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
 
         match data.GetTypeName():
             case "SkelRoot":
-                return SkeletonRootItem(
-                    display_name,
-                    data,
-                    tooltip=tooltip,
-                    display_name_ancestor=display_name_ancestor,
-                )
+                return SkeletonRootItem(display_name, data, tooltip=tooltip)
             case "Skeleton":
-                return SkeletonItem(
-                    display_name,
-                    data,
-                    tooltip=tooltip,
-                    display_name_ancestor=display_name_ancestor,
-                    skel_root=skel_root,
-                )
+                return SkeletonItem(display_name, data, tooltip=tooltip, skel_root=skel_root)
 
         return SkeletonBoundMeshItem(
             display_name,
             data,
             tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
             skel_root=skel_root,
             skel_prim=skel_prim,
             bound_prim=data,
@@ -298,17 +280,14 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
 
         prim: Usd.Prim = item.data
         item_name, parent_name = unique_item_names[item]
+        prefix_depth = 1 if parent_name else 0
         prim_type = prim.GetTypeName()
         path_str = str(prim.GetPath())
         tooltip = f"{prim_type}: {path_str}"
 
         if prim_type == "SkelRoot":
-            tree_item = self._build_item(
-                item_name,
-                prim,
-                tooltip=tooltip,
-                display_name_ancestor=parent_name,
-            )
+            tree_item = self._build_item(item_name, prim, tooltip=tooltip)
+            tree_item.prefix_depth = prefix_depth
             tree_item.path = path_str
             return tree_item
 
@@ -320,9 +299,9 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
                 item_name,
                 prim,
                 tooltip=tooltip,
-                display_name_ancestor=parent_name,
                 skel_root=skel_root,
             )
+            tree_item.prefix_depth = prefix_depth
             tree_item.path = path_str
 
             # Build tree items for each joint
@@ -364,10 +343,10 @@ class SkeletonGroupsModel(_VirtualGroupsModel):
                 item_name,
                 prim,
                 tooltip=tooltip,
-                display_name_ancestor=parent_name,
                 skel_root=skel_root,
                 skel_prim=skeleton.GetPrim() if skeleton else None,
             )
+            tree_item.prefix_depth = prefix_depth
             tree_item.path = path_str
             return tree_item
 

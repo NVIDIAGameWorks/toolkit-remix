@@ -20,6 +20,7 @@ import omni.appwindow
 from omni import ui
 from omni.flux.stage_manager.core import get_instance as _get_stage_manager_core_instance
 from omni.flux.stage_manager.factory import StageManagerItem as _StageManagerItem
+from omni.flux.stage_manager.factory.plugins import StageManagerViewFilterPlugin as _StageManagerViewFilterPlugin
 from omni.flux.stage_manager.factory.plugins.filter_plugin import FilterCategory as _FilterCategory
 from omni.kit.widget.options_menu.popup_menu import AbstractPopupMenu, PopupMenuDelegate, PopupMenuItemDelegate
 from pydantic import Field, PrivateAttr
@@ -27,6 +28,8 @@ from pydantic import Field, PrivateAttr
 from .base import CheckboxGroupFilterPlugin as _CheckboxGroupFilterPlugin
 from .base import StageManagerUSDFilterPlugin as _StageManagerUSDFilterPlugin
 from .base import ToggleableUSDFilterPlugin as _ToggleableUSDFilterPlugin
+
+_FilterEntry = tuple[_StageManagerUSDFilterPlugin | _StageManagerViewFilterPlugin, dict]
 
 EXCLUDE_FILTERS = ["AdditionalFilterPlugin", "SearchFilterPlugin"]
 _FILTER_CATEGORY_SPACING = 8
@@ -83,7 +86,12 @@ def _get_filter_popup_body_height(anchor_y: float | None = None) -> float:
 
 
 class AdditionalFiltersPopupMenuItemDelegate(PopupMenuItemDelegate):
-    def __init__(self, filter_obj: _StageManagerUSDFilterPlugin, value: dict, on_filter_changed_fn=None):
+    def __init__(
+        self,
+        filter_obj: _StageManagerUSDFilterPlugin | _StageManagerViewFilterPlugin,
+        value: dict,
+        on_filter_changed_fn=None,
+    ):
         super().__init__()
         self.filter_obj = filter_obj
         self.text = filter_obj.display_name
@@ -130,7 +138,7 @@ class AdditionalFiltersPopupMenu(AbstractPopupMenu):
     def __init__(
         self,
         title,
-        filters: list[_StageManagerUSDFilterPlugin],
+        filters: list[_FilterEntry],
         on_filter_changed_fn=None,
         body_height: float | None = None,
     ):
@@ -238,13 +246,12 @@ class AdditionalFiltersPopupMenu(AbstractPopupMenu):
 
 
 class AdditionalFiltersPopupMenuDelegate(PopupMenuDelegate):
-    def __init__(self, filters: list[_StageManagerUSDFilterPlugin], on_filter_changed_fn=None):
+    def __init__(self, filters: list[_FilterEntry], on_filter_changed_fn=None):
         super().__init__()
         self.filters = filters
         self._on_filter_changed_fn = on_filter_changed_fn
         self.items = {category: [] for category in _FilterCategory}
-        for result in filters:
-            filter_obj, value = result[0], result[1]
+        for filter_obj, value in filters:
             item = AdditionalFiltersPopupMenuItemDelegate(filter_obj, value, on_filter_changed_fn)
             category = getattr(filter_obj, "filter_category", _FilterCategory.OTHER)
             self.items[category].append(item)
@@ -335,8 +342,8 @@ class AdditionalFilterPlugin(_StageManagerUSDFilterPlugin):
     display_name: str = Field(default="Additional Filters", exclude=True)
     tooltip: str = Field(default="Additional filters to apply to the list of prims", exclude=True)
 
-    _active_filters: list[tuple[_StageManagerUSDFilterPlugin, dict]] = PrivateAttr(default=[])
-    _modified_filters: list[_StageManagerUSDFilterPlugin] = PrivateAttr(default=[])
+    _active_filters: list[_FilterEntry] = PrivateAttr(default=[])
+    _modified_filters: list[_StageManagerUSDFilterPlugin | _StageManagerViewFilterPlugin] = PrivateAttr(default=[])
 
     _icon: ui.Image | None = PrivateAttr(default=None)
     _counter_circle: ui.Circle | None = PrivateAttr(default=None)
@@ -363,7 +370,7 @@ class AdditionalFilterPlugin(_StageManagerUSDFilterPlugin):
             elif filter_obj in self._modified_filters:
                 self._modified_filters.remove(filter_obj)
 
-    def _is_filter_modified(self, filter_obj: _StageManagerUSDFilterPlugin) -> bool:
+    def _is_filter_modified(self, filter_obj: _StageManagerUSDFilterPlugin | _StageManagerViewFilterPlugin) -> bool:
         """Check if the filter has been modified from its default values
 
         Args:
@@ -405,11 +412,11 @@ class AdditionalFilterPlugin(_StageManagerUSDFilterPlugin):
 
         return is_modified
 
-    def _get_available_filters(self) -> list[_StageManagerUSDFilterPlugin]:
-        """Get Additional registered filter plugins except self
+    def _get_available_filters(self) -> list[_FilterEntry]:
+        """Collect eligible filters and their popup state from the active interaction.
 
         Returns:
-            A list of additional filter plugins.
+            Context and view filters paired with their menu state.
         """
         additional_filters = []
         self._modified_filters = []
@@ -428,21 +435,18 @@ class AdditionalFilterPlugin(_StageManagerUSDFilterPlugin):
             seen_names: set[str] = set()
             # Get additional filters from the active interaction plugin
             for filter_plugin in active_filters:
-                if (
-                    isinstance(filter_plugin, _StageManagerUSDFilterPlugin)
-                    and filter_plugin.name not in EXCLUDE_FILTERS
-                    and filter_plugin.name not in seen_names
-                ):
-                    # Get the filter's filter_active to correctly set checkbox state
-                    value = {}
-                    if isinstance(filter_plugin, _ToggleableUSDFilterPlugin):
-                        value = {"filter_active": filter_plugin.filter_active}
-                    additional_filters.append([filter_plugin, value])
-                    seen_names.add(filter_plugin.name)
-                elif not isinstance(filter_plugin, _StageManagerUSDFilterPlugin):
+                if filter_plugin.name in EXCLUDE_FILTERS or filter_plugin.name in seen_names:
+                    continue
+                if not isinstance(filter_plugin, (_StageManagerUSDFilterPlugin, _StageManagerViewFilterPlugin)):
                     carb.log_error(
                         f"Filter plugin {filter_plugin.name} is not a valid filter plugin and will be ignored."
                     )
+                    continue
+                value = {}
+                if isinstance(filter_plugin, _ToggleableUSDFilterPlugin):
+                    value = {"filter_active": filter_plugin.filter_active}
+                additional_filters.append((filter_plugin, value))
+                seen_names.add(filter_plugin.name)
         except AttributeError as e:
             carb.log_error(f"Error getting active interaction plugin: {e}")
 

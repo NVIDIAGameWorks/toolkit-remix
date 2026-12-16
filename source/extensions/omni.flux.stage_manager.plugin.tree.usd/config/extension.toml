@@ -1,7 +1,7 @@
 [package]
 kit_sdk_version = "110.*"
 # Semantic Versionning is used: https://semver.org/
-version = "4.0.1"
+version = "6.0.0"
 
 # Lists people or organizations that are considered the "authors" of the package.
 authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
@@ -33,9 +33,10 @@ icon = "data/images/icon.png"
 [dependencies]
 "omni.flux.custom_tags.core" = {}
 "omni.flux.pip_archive" = {}
+"omni.flux.prim_name.core" = {}
+"omni.flux.prim_name.widget" = {}
 "omni.flux.stage_manager.factory" = {}
 "omni.flux.utils.common" = {}
-"omni.flux.utils.widget" = {}
 "omni.ui" = {}
 "omni.usd" = {}
 
