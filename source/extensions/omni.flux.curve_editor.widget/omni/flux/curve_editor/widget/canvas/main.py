@@ -34,7 +34,7 @@ import omni.appwindow
 import omni.kit.app
 from carb.eventdispatcher import get_eventdispatcher
 from omni import ui
-from omni.flux.fcurve.widget import CurveBounds, FCurve, FCurveWidget, SelectionInfo
+from omni.flux.fcurve.widget import CurveBounds, FCurve, FCurveWidget, KeyReference, SelectionInfo
 from omni.flux.utils.widget import GroupedKeysModel
 
 from .grid import GridRenderer
@@ -44,6 +44,9 @@ from .viewport import ViewportState
 from ..payload import curve_to_payload, payload_to_curve
 
 __all__ = ["CurveEditorCanvas", "FrameType"]
+
+# Pointer travel in pixels below which a background press stays a click.
+_MARQUEE_DRAG_THRESHOLD = 3.0
 
 
 class FrameType(Enum):
@@ -137,6 +140,9 @@ class CurveEditorCanvas:
         self._mouse_tracking_sub = None
         self._mouse_over_canvas = False
 
+        self._marquee_start: tuple[float, float] | None = None
+        self._marquee_modifier = 0
+
         self._input_iface = carb.input.acquire_input_interface()
         self._app_window = omni.appwindow.get_default_app_window()
         self._app_mouse = self._app_window.get_mouse()
@@ -224,6 +230,12 @@ class CurveEditorCanvas:
                                 name="CurveEditorStatus",
                                 alignment=ui.Alignment.RIGHT_BOTTOM,
                             )
+                            self._marquee = ui.Placer(visible=False)
+                            with self._marquee:
+                                self._marquee_rectangle = ui.Rectangle(
+                                    name="SelectionMarquee", width=ui.Pixel(0), height=ui.Pixel(0)
+                                )
+
                             # Keep this last so curve and handle presses claim their gesture before deselection.
                             ui.Spacer(
                                 identifier="CurveEditorCanvasBackground",
@@ -240,6 +252,11 @@ class CurveEditorCanvas:
         """Whether a curve edit gesture is active."""
         return bool(self._dragging_curve_ids)
 
+    @property
+    def _tracks_held_pointer(self) -> bool:
+        """Whether a held key insertion or marquee needs polling outside the canvas."""
+        return self._marquee_start is not None or bool(self._fcurve_widget and self._fcurve_widget.is_inserting_key)
+
     @contextmanager
     def edit_curves(self, curve_ids: Iterable[str]) -> Iterator[None]:
         """Bracket each distinct curve edit and finalize every successful start."""
@@ -252,6 +269,7 @@ class CurveEditorCanvas:
     def destroy(self) -> None:
         """Release subscriptions and canvas widgets after the owner finishes its edits."""
         self._mouse_tracking_sub = None
+        self._marquee_start = None
         self._curve_changed_sub = None
         self._selection_sub = None
         self._model_sub = None
@@ -266,6 +284,8 @@ class CurveEditorCanvas:
             self._fcurve_widget = None
             self._frame = None
             self._canvas_frame = None
+            self._marquee = None
+            self._marquee_rectangle = None
             self._status_label = None
             self._grid_renderer = None
             self._timeline_ruler = None
@@ -297,16 +317,77 @@ class CurveEditorCanvas:
             self._pan_start_x = x
             self._pan_start_y = y
 
-    def _handle_background_mouse_pressed(self, _x: float, _y: float, button: int, modifier: int) -> None:
-        """Clear selection after interactive children have claimed their gestures."""
-        modifiers = (
-            carb.input.KEYBOARD_MODIFIER_FLAG_SHIFT
-            | carb.input.KEYBOARD_MODIFIER_FLAG_CONTROL
-            | carb.input.KEYBOARD_MODIFIER_FLAG_ALT
-            | carb.input.KEYBOARD_MODIFIER_FLAG_SUPER
-        )
-        if button == 0 and not modifier & modifiers and not self.is_dragging and not self._panning:
+    def _handle_background_mouse_pressed(self, x: float, y: float, button: int, modifier: int) -> None:
+        """Start a marquee after interactive children have claimed their gestures.
+
+        No modifier replaces the selection, Shift adds to it, and Ctrl removes from it.
+        """
+        if button != 0 or self.is_dragging or self._panning:
+            return
+        if modifier & (carb.input.KEYBOARD_MODIFIER_FLAG_ALT | carb.input.KEYBOARD_MODIFIER_FLAG_SUPER):
+            return
+        if not modifier & (carb.input.KEYBOARD_MODIFIER_FLAG_SHIFT | carb.input.KEYBOARD_MODIFIER_FLAG_CONTROL):
             self._fcurve_widget.clear_selection()
+        self._marquee_start = self._screen_to_local(x, y)
+        self._marquee_modifier = modifier
+        self._on_canvas_hovered(True)
+
+    def _clamp_to_canvas(self, x: float, y: float) -> tuple[float, float]:
+        """Clamp canvas-local pixels so a marquee never reaches offscreen keys."""
+        return min(max(x, 0.0), self._viewport.width), min(max(y, 0.0), self._viewport.height)
+
+    def _update_marquee(self, x: float, y: float) -> None:
+        """Draw the active marquee from its press point to the held pointer.
+
+        Args:
+            x: Canvas-local pointer X in pixels; values outside the canvas are clamped.
+            y: Canvas-local pointer Y in pixels; values outside the canvas are clamped.
+        """
+        (start_x, start_y), (end_x, end_y) = self._marquee_start, self._clamp_to_canvas(x, y)
+        width, height = abs(end_x - start_x), abs(end_y - start_y)
+        self._marquee.offset_x = ui.Pixel(min(start_x, end_x))
+        self._marquee.offset_y = ui.Pixel(min(start_y, end_y))
+        self._marquee_rectangle.width = ui.Pixel(width)
+        self._marquee_rectangle.height = ui.Pixel(height)
+        self._marquee.visible = max(width, height) > _MARQUEE_DRAG_THRESHOLD
+
+    def _finish_marquee(self, x: float, y: float) -> None:
+        """End the active marquee and apply it to keys on visible, unlocked curves.
+
+        Consumes the active gesture, so call it once per press. A click leaves its press result.
+
+        Args:
+            x: Canvas-local release X in pixels; values outside the canvas are clamped.
+            y: Canvas-local release Y in pixels; values outside the canvas are clamped.
+        """
+        (start_x, start_y), self._marquee_start = self._marquee_start, None
+        end_x, end_y = self._clamp_to_canvas(x, y)
+        self._marquee.visible = False
+        if max(abs(end_x - start_x), abs(end_y - start_y)) <= _MARQUEE_DRAG_THRESHOLD:
+            return
+        start_time, start_value = self._viewport.pixel_to_model(start_x, start_y)
+        end_time, end_value = self._viewport.pixel_to_model(end_x, end_y)
+        # Pixel-to-model rounding can put a key drawn on the box edge just outside it, so allow half a pixel.
+        time_slack = 0.5 / self._viewport.time_scale
+        value_slack = 0.5 / self._viewport.value_scale
+        time_min, time_max = sorted((start_time, end_time))
+        value_min, value_max = sorted((start_value, end_value))
+        boxed = [
+            KeyReference(curve.id, index)
+            for curve in self._fcurve_widget.curves.values()
+            if curve.visible and not curve.locked
+            for index, key in enumerate(curve.keys)
+            if time_min - time_slack <= key.time <= time_max + time_slack
+            and value_min - value_slack <= key.value <= value_max + value_slack
+        ]
+        selected = self._fcurve_widget.selected_keys
+        if self._marquee_modifier & carb.input.KEYBOARD_MODIFIER_FLAG_CONTROL:
+            removed = set(boxed)
+            keys = [reference for reference in selected if reference not in removed]
+        else:
+            keys = list(dict.fromkeys((*selected, *boxed)))
+        if keys != selected:
+            self._fcurve_widget.select_keys(keys)
 
     def _handle_mouse_released(self, x: float, y: float, button: int, modifier: int) -> None:
         """Handle mouse release - end panning."""
@@ -329,14 +410,14 @@ class CurveEditorCanvas:
                     observer_name="omni.flux.curve_editor.widget:CurveEditorCanvas._poll_mouse_position",
                 )
         else:
-            if not self._fcurve_widget or not self._fcurve_widget.is_inserting_key:
+            if not self._tracks_held_pointer:
                 self._mouse_tracking_sub = None
             self._mouse_model_pos = None
             if self._status_label:
                 self._status_label.text = ""
 
     def _poll_mouse_position(self, _event) -> None:
-        """Track hover and finish held insertions on release or focus loss."""
+        """Track hover and finish held insertions and marquees on release or focus loss."""
         if not self._canvas_frame:
             return
         local_x, local_y = self._read_mouse_local()
@@ -348,10 +429,16 @@ class CurveEditorCanvas:
                 carb.log_info("Key insertion finished at its last position because the application lost focus.")
             if focus_lost or not self._input_iface.get_mouse_value(self._app_mouse, carb.input.MouseInput.LEFT_BUTTON):
                 self._fcurve_widget.update_insertion(None)
+        if self._marquee_start is not None:
+            focus_lost = self._app_window.get_window() is not None and not self._app_window.is_focused()
+            if focus_lost or not self._input_iface.get_mouse_value(self._app_mouse, carb.input.MouseInput.LEFT_BUTTON):
+                self._finish_marquee(local_x, local_y)
+            else:
+                self._update_marquee(local_x, local_y)
         if self._mouse_over_canvas:
             self._mouse_model_pos = self._viewport.pixel_to_model(local_x, local_y)
             self._update_status_label()
-        elif not self._fcurve_widget or not self._fcurve_widget.is_inserting_key:
+        elif not self._tracks_held_pointer:
             self._mouse_tracking_sub = None
 
     def _handle_mouse_moved(self, x: float, y: float, modifier: int, pressed: bool = False) -> None:

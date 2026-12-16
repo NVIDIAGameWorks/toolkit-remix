@@ -58,6 +58,10 @@ Left-click empty canvas to clear key selection and disable selection-dependent c
 preserve selection on blank clicks; Caps Lock and Num Lock do not prevent deselection. Background clicks during a
 curve gesture or pan preserve selection. Deselection does not change curve payloads or undo/redo history.
 
+Left-drag from empty canvas to draw a marquee that selects every key inside it on visible, unlocked curves.
+Shift-drag adds the boxed keys to the selection and Ctrl-drag removes them; Alt or Super drags draw no marquee.
+Marquee selection does not change curve payloads or undo/redo history.
+
 Opening an editor with a channel layout selects every channel and starts with every group expanded. Groups can be
 collapsed manually. Click a channel row to show only its curve; Ctrl-click toggles individual channels and Shift-click
 selects a range. Clicking a group selects its descendant channels. Clearing channel selection leaves the canvas empty.
