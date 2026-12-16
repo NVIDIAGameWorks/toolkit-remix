@@ -26,12 +26,13 @@ __all__ = [
     "StageManagerMenuMixin",
     "StageManagerTreeItemProxy",
     "StageManagerTreePlugin",
+    "StageManagerViewFilterPlugin",
     "StageManagerWidgetPlugin",
 ]
 
 from .column_plugin import ColumnWidth, LengthUnit, StageManagerColumnPlugin
 from .context_plugin import StageManagerContextPlugin
-from .filter_plugin import StageManagerFilterPlugin
+from .filter_plugin import StageManagerFilterPlugin, StageManagerViewFilterPlugin
 from .interaction_plugin import StageManagerInteractionPlugin
 from .listener_plugin import StageManagerListenerPlugin
 from .mixins import StageManagerMenuMixin

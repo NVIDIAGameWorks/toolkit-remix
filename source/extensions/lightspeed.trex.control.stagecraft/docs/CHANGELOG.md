@@ -1,6 +1,14 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.2.2]
+### Added
+- Covered rendered Search labels, nickname visibility, and query restoration across Stage Manager tabs.
+
+## [2.2.1]
+### Added
+- Cover a Stage Manager nickname editor that keeps its draft when the nickname of another prim changes.
+
 ## [2.2.0]
 ### Added
 - Showed the project's viewport on the Modding tab when the `open_project` and `focus_in_viewport` routes open a project or focus prims and the Viewport window is not open

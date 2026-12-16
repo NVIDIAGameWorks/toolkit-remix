@@ -231,6 +231,8 @@ except AttributeError:
 
 style = ui.Style.get_instance()
 current_dict = style.default
+# The omni.ui default Label color. Disabled prim name labels keep it.
+_PRIM_NAME_COLOR = 0xFFCCCCCC
 current_dict.update(
     {
         # General Styling
@@ -960,32 +962,35 @@ current_dict.update(
         "Line::TreeSpacer": {"color": _BLUE_SELECTED, "border_width": 2},
         "StringField::LazyValue": {"color": _BLUE_ACTION},
         "StringField::PropertiesPaneSelectionTreeFieldItem": {"color": _WHITE_80, "font_size": 14},
-        # Stage Manager Tree Item Styles
-        "StringField::StageManagerTreeItemNoNickname": {
+        "Label::PrimName": {
+            "color": _PRIM_NAME_COLOR,
             "background_color": 0x00000000,
-            "border_width": 0,
-            "border_color": 0x00000000,
             "font": ui.url.nvidia_rg,
             "font_size": 16,
         },
-        "StringField::StageManagerTreeItemNoNickname:hovered": {
-            "color": 0xFFFFFFFF,
-        },
-        "StringField::StageManagerTreeItemNickname": {
+        "Label::PrimName:hovered": {"color": _WHITE_100},
+        "Label::PrimName:disabled": {"color": _PRIM_NAME_COLOR},
+        "Label::PrimNameWithNickname": {
+            "color": _PRIM_NAME_COLOR,
             "background_color": 0x00000000,
-            "border_width": 0,
-            "border_color": 0x00000000,
             "font": ui.url.nvidia_it,
             "font_size": 16,
         },
-        "StringField::StageManagerTreeItemNickname:hovered": {
-            "color": 0xFFFFFFFF,
-        },
-        "StringField::StageManagerTreeItemEditable": {
+        "Label::PrimNameWithNickname:hovered": {"color": _WHITE_100},
+        "Label::PrimNameWithNickname:disabled": {"color": _PRIM_NAME_COLOR},
+        "Label::PrimNamePrefix": {"color": _WHITE_30, "font": ui.url.nvidia_rg, "font_size": 16},
+        "Label::PrimNamePrefix:disabled": {"color": _WHITE_30},
+        "Label::PrimNamePrefixWithNickname": {"color": _WHITE_30, "font": ui.url.nvidia_it, "font_size": 16},
+        "Label::PrimNamePrefixWithNickname:disabled": {"color": _WHITE_30},
+        "StringField::PrimNameEditor": {
+            "font": ui.url.nvidia_rg,
+            "font_size": 16,
             "background_color": _GREY_50,
             "border_width": 1,
             "border_color": _BLUE_SELECTED,
         },
+        "Circle::PrimNicknameIndicatorActive": {"background_color": 0xFF3CA0D2},
+        "Circle::PrimNicknameIndicatorInactive": {"background_color": 0xFF5A5A5A},
         "Menu.Separator": {
             "color": _WHITE_20,
             "margin_height": 3,

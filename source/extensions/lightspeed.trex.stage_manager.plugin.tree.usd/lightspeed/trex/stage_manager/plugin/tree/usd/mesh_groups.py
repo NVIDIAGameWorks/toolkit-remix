@@ -28,7 +28,7 @@ from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroups
 from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroupsItem as _VirtualGroupsItem
 from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroupsModel as _VirtualGroupsModel
 from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroupsTreePlugin as _VirtualGroupsTreePlugin
-from pxr import Usd
+from pxr import Sdf, Usd
 from pydantic import Field
 
 
@@ -58,15 +58,15 @@ class MeshGroupsModel(_VirtualGroupsModel):
         display_name: str,
         data: Usd.Prim,
         tooltip: str = "",
-        display_name_ancestor: str = "",
         is_virtual: bool = False,
+        name_path: Sdf.Path | None = None,
     ) -> MeshGroupsItem:
         return MeshGroupsItem(
             display_name=display_name,
             data=data,
             tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
             is_virtual=is_virtual,
+            name_path=name_path,
         )
 
     def _build_items(
@@ -101,13 +101,15 @@ class MeshGroupsModel(_VirtualGroupsModel):
             prim_path = item.data.GetPath()
             item_path = str(prim_path)
             if _is_mesh_prototype(item.data):
-                # Display name should be the mesh_HASH prim instead of "mesh", otherwise keep the original name
-                display_name = prim_path.GetParentPath().name if prim_path.name == "mesh" else prim_path.name
+                # Instances reference the parent of the mesh prim.
+                name_path = prim_path.GetParentPath() if prim_path.name == "mesh" else None
+                display_name = (name_path or prim_path).name
                 tree_items[item_path] = self._build_item(
                     display_name,
                     item.data,
                     tooltip=item_path,
                     is_virtual=True,
+                    name_path=name_path,
                 )
                 tree_items[item_path].path = item_path
             elif _is_empty_mesh_prim(item.data):
@@ -123,21 +125,17 @@ class MeshGroupsModel(_VirtualGroupsModel):
         for item in instance_items:
             if cancel_event.is_set():
                 return None
-            # Get item name and parent name for hierarchy labeling
             prim_path = item.data.GetPath()
             path_str = str(prim_path)
-            item_name = prim_path.name
-            parent_name = prim_path.GetParentPath().name
             parent_mesh_path = constants.COMPILED_REGEX_INSTANCE_TO_MESH_SUB.sub(rf"{constants.MESH_PATH}\2", path_str)
 
             if parent_mesh_path in tree_items:
                 mesh_tree_item = self._build_item(
-                    item_name,
+                    prim_path.name,
                     item.data,
                     tooltip=path_str,
-                    display_name_ancestor=parent_name,
-                    is_virtual=False,
                 )
+                mesh_tree_item.prefix_depth = 1
                 mesh_tree_item.path = path_str
                 mesh_tree_item.parent = tree_items[parent_mesh_path]
 

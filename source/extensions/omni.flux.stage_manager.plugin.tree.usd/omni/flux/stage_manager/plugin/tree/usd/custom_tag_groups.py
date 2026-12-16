@@ -49,15 +49,8 @@ class CustomTagGroupsModel(_VirtualGroupsModel):
     def default_attr(self) -> dict[str, None]:
         return super().default_attr
 
-    def _build_item(
-        self, display_name: str, data: Usd.Prim | None, tooltip: str = "", display_name_ancestor: str = ""
-    ) -> CustomTagGroupsItem:
-        return CustomTagGroupsItem(
-            display_name,
-            data,
-            tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
-        )
+    def _build_item(self, display_name: str, data: Usd.Prim | None, tooltip: str = "") -> CustomTagGroupsItem:
+        return CustomTagGroupsItem(display_name, data, tooltip=tooltip)
 
     def _build_items(
         self,
@@ -93,7 +86,7 @@ class CustomTagGroupsModel(_VirtualGroupsModel):
                     return None
                 prim_path = item.data.GetPath()
 
-                item_name, parent_name = item.prepared_display_name
+                item_name, parent_name = item.relative_unique_stage_name
                 for tag_path in item.prepared_group_memberships:
                     if cancel_event.is_set():
                         return None
@@ -101,9 +94,9 @@ class CustomTagGroupsModel(_VirtualGroupsModel):
                     if group_item is None:
                         continue
                     path_str = str(prim_path)
-                    cust_tree_item = self._build_item(
-                        item_name, item.data, tooltip=path_str, display_name_ancestor=parent_name
-                    )
+                    cust_tree_item = self._build_item(item_name, item.data, tooltip=path_str)
+                    if parent_name:
+                        cust_tree_item.prefix_depth = 1
                     cust_tree_item.path = path_str
                     cust_tree_item.parent = group_item
 

@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.0.1]
+### Changed
+- Removed the version pin on the Flux widget utilities dependency.
+
 ## [4.0.0]
 ### Added
 - Added type-compatible Paste Selected, shared availability explanations, and per-property setter feedback for rejected or clamped values while keeping copy, menu, and deferred-only actions silent.

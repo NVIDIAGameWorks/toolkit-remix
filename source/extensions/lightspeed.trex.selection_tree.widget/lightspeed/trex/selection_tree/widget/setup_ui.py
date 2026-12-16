@@ -264,8 +264,8 @@ class SetupUI:
                         with self._manip_frame:
                             self._slide_placer = ui.Placer(
                                 draggable=True,
+                                drag_axis=ui.Axis.Y,
                                 height=size_manipulator_height,
-                                offset_x_changed_fn=self._on_slide_x_changed,
                                 offset_y_changed_fn=functools.partial(
                                     self._on_slide_y_changed,
                                     size_manipulator_height,
@@ -438,9 +438,11 @@ class SetupUI:
             self._core.remove_reference(stage, item.prim.GetPath(), item.ref, item.layer)
 
     def _on_tree_model_changed(self, model, __):
+        """Reset row state and schedule selection synchronization after a model change."""
         self._ignore_empty_tree_selection_during_refresh = bool(self._context.get_selection().get_selected_prim_paths())
 
-        # Clear all the internal tracking if the model changes...
+        # The recorded press belongs to rows that this model change replaces.
+        self._current_tree_pressed_input = None
         self._previous_tree_selection = []
         self._instance_selection = []
         self._previous_instance_selection = []
@@ -545,7 +547,6 @@ class SetupUI:
         finally:
             self._ignore_select_prototype = False
             self._ignore_empty_tree_selection_during_refresh = False
-        self.__refresh_delegate_gradients()
 
     @omni.usd.handle_exception
     async def scroll_to_item(self, item, all_visible_items):
@@ -566,12 +567,6 @@ class SetupUI:
                 ui.Spacer()
 
         fake_spacer_for_scroll.scroll_here_y(0.5)
-
-    def __refresh_delegate_gradients(self):
-        for item in self._tree_view.selection if self._tree_view is not None else []:
-            if not self._tree_delegate:
-                return
-            self._tree_delegate.refresh_gradient_color(item)
 
     def get_selection(self, get_instances: bool = True):
         """Return the selection consisting of both the primary and secondary (instance) selections."""
@@ -1077,20 +1072,6 @@ class SetupUI:
 
         return [item for item in self._tree_model.get_all_items() if item in all_visible_items]
 
-    def _on_slide_x_changed(self, x):
-        size_manip = self._manip_frame.computed_width / 100 * self.SIZE_PERCENT_MANIPULATOR_WIDTH
-        if x.value < 0:
-            self._slide_placer.offset_x = 0
-        elif x.value > self._manip_frame.computed_width - size_manip:
-            self._slide_placer.offset_x = self._manip_frame.computed_width - size_manip
-
-        item_path_scroll_frames = self._tree_delegate.get_path_scroll_frames()
-        if item_path_scroll_frames:
-            max_frame_scroll_x = max(frame.scroll_x_max for frame in item_path_scroll_frames.values())
-            value = (max_frame_scroll_x / (self._manip_frame.computed_width - size_manip)) * x
-            for frame in item_path_scroll_frames.values():
-                frame.scroll_x = value
-
     def _on_slide_y_changed(self, size_manip, y):
         if y.value < 0:
             self._slide_placer.offset_y = 0
@@ -1101,8 +1082,6 @@ class SetupUI:
 
     def show(self, value):
         self._tree_model.enable_listeners(value)
-        if value:
-            self.__refresh_delegate_gradients()
 
     def destroy(self):
         if self.__on_deferred_tree_model_changed_task:

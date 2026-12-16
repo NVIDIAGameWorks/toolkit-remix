@@ -20,106 +20,81 @@ from functools import partial
 from unittest.mock import Mock, patch
 
 import omni.kit.test
-from omni.flux.stage_manager.factory import StageManagerItem
-from omni.flux.stage_manager.plugin.filter.usd.base import StageManagerUSDFilterPlugin
-
-from ... import search
-from ...search import SearchFilterPlugin
+from omni import ui
+from omni.flux.stage_manager.factory import StageManagerTreeItem, StageManagerUtils
+from omni.flux.stage_manager.plugin.filter.usd import search
+from omni.flux.stage_manager.plugin.filter.usd.search import SearchFilterPlugin
+from omni.flux.utils.common import Event, EventSubscription
 
 __all__ = ["TestSearchFilterPluginUnit"]
 
 
-class _Model:
-    """Minimal string model used to trigger search edit handling."""
-
-    def __init__(self, value: str):
-        self._value = value
-
-    def get_value_as_string(self):
-        """Return the edited field text."""
-        return self._value
+def _make_item(display_name: str, path: str | None = None) -> StageManagerTreeItem:
+    """Provide a displayed name and optional source path for Search."""
+    return Mock(spec_set=StageManagerTreeItem, display_name=display_name, path=path)
 
 
-class _PrimPath:
-    """Minimal prim path test double with USD path string behavior."""
-
-    def __init__(self, name: str, path: str | None = None):
-        self.name = name
-        self._path = path or f"/RootNode/{name}"
-
-    def __str__(self) -> str:
-        """Return the full prim path."""
-        return self._path
-
-
-def _make_item(name: str, nickname: str | None = None, path: str | None = None) -> StageManagerItem:
-    """Build a Stage Manager item with fake USD prim data."""
-    nickname_attr = Mock()
-    nickname_attr.IsValid.return_value = nickname is not None
-    nickname_attr.HasValue.return_value = nickname is not None
-    nickname_attr.Get.return_value = nickname
-
-    empty_attr = Mock()
-    empty_attr.IsValid.return_value = False
-    empty_attr.HasValue.return_value = False
-    empty_attr.Get.return_value = None
-
-    prim = Mock()
-    prim.GetPath.return_value = _PrimPath(name, path)
-    prim.GetName.return_value = name
-    prim.GetAttribute.side_effect = lambda attr_name: nickname_attr if attr_name == "nickname" else empty_attr
-
-    return StageManagerItem(name, data=prim)
-
-
-def _set_search_term(plugin: SearchFilterPlugin, value: str):
+def _set_search_term(plugin: SearchFilterPlugin, value: str) -> str:
     """Apply a search term through the same path used by the UI."""
-    plugin._on_edit(_Model(value))
+    model = ui.SimpleStringModel(value)
+    plugin._on_edit(model)
+    return model.get_value_as_string()
 
 
 class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
-    async def test_filter_active_empty_search_term_should_return_false(self):
-        # Arrange
+    async def test_filter_blank_query_skips_predicate_preparation(self):
+        """Expose all rows when the configured query is empty or whitespace-only."""
+        for query in ("", "  \t"):
+            with self.subTest(query=query):
+                # Arrange
+                plugin = SearchFilterPlugin(search_term=query)
+
+                with patch.object(
+                    SearchFilterPlugin, "build_filter_predicate", wraps=plugin.build_filter_predicate
+                ) as build:
+                    # Act
+                    predicates = StageManagerUtils.build_category_predicates([plugin])
+
+                # Assert
+                self.assertEqual(plugin.search_term, "")
+                self.assertFalse(plugin.filter_active)
+                self.assertEqual(({}, None), predicates)
+                build.assert_not_called()
+
+    async def test_build_filter_predicate_with_blank_term_returns_true_without_item_access(self):
+        """Keep every item without reading it when the prepared search term is blank."""
+        for query in ("", "   "):
+            with self.subTest(query=query):
+                # Arrange
+                plugin = SearchFilterPlugin(search_term=query)
+                item = Mock(spec_set=[])
+                predicate = plugin.build_filter_predicate()
+
+                # Act
+                result = predicate(item)
+
+                # Assert
+                self.assertTrue(result)
+
+    async def test_search_edit_trims_query_and_updates_filter_activity(self):
         plugin = SearchFilterPlugin()
 
-        # Assert
-        self.assertFalse(plugin.filter_active)
-
-    async def test_build_filter_predicate_with_empty_term_returns_true_without_item_access(self):
-        """Keep every item without reading it when the prepared search term is empty."""
-        # Arrange
-        plugin = SearchFilterPlugin()
-        item = _make_item("HeroMesh")
-        predicate = plugin.build_filter_predicate()
-
-        # Act
-        result = predicate(item)
-
-        # Assert
-        self.assertTrue(result)
-        item.data.GetPath.assert_not_called()
-        item.data.GetName.assert_not_called()
-        item.data.GetAttribute.assert_not_called()
-
-    async def test_filter_active_search_term_should_return_true(self):
-        # Arrange
-        plugin = SearchFilterPlugin()
-        _set_search_term(plugin, "mesh")
-
-        # Assert
+        self.assertEqual(_set_search_term(plugin, "  hero mesh  "), "hero mesh")
+        self.assertEqual(plugin.search_term, "hero mesh")
         self.assertTrue(plugin.filter_active)
 
-    async def test_model_post_init_should_call_usd_base_model_post_init(self):
-        # Arrange
-        with patch.object(StageManagerUSDFilterPlugin, "model_post_init", autospec=True) as post_init_mock:
-            # Act
-            SearchFilterPlugin()
+        self.assertEqual(_set_search_term(plugin, "   "), "")
+        self.assertEqual(plugin.search_term, "")
+        self.assertFalse(plugin.filter_active)
 
-        # Assert
-        post_init_mock.assert_called_once()
+    async def test_configured_search_term_is_trimmed_and_activates_search(self):
+        plugin = SearchFilterPlugin.model_validate({"search_term": "  hero mesh  "})
+
+        self.assertEqual(plugin.search_term, "hero mesh")
+        self.assertTrue(plugin.filter_active)
 
     async def test_filter_predicate_literal_term_should_match_name_without_regex(self):
-        """Match a literal prim name without regex or attribute access."""
+        """Match a literal displayed name without compiling a regex."""
         # Arrange
         plugin = SearchFilterPlugin()
         item = _make_item("HeroMesh")
@@ -133,31 +108,21 @@ class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
         # Assert
         self.assertTrue(result)
         self.assertEqual(0, compile_mock.call_count)
-        item.data.GetPath.assert_not_called()
-        item.data.GetAttribute.assert_not_called()
 
-    async def test_filter_predicate_literal_term_should_match_nickname_without_regex(self):
-        """Match a literal nickname without compiling a regex."""
-        # Arrange
-        plugin = SearchFilterPlugin()
-        item = _make_item("Mesh_001", nickname="HeroMesh")
-
-        with patch.object(search.re, "compile", wraps=re.compile) as compile_mock:
-            _set_search_term(plugin, "hero")
-
-            # Act
-            result = plugin.filter_predicate(item)
-
-        # Assert
-        self.assertTrue(result)
-        self.assertEqual(0, compile_mock.call_count)
+    async def test_filter_predicate_matches_the_full_displayed_label(self):
+        """Match the full label with literal slashes and brackets or a substring."""
+        row = _make_item("Door[01]/mesh")
+        for query, expected in (("Door[01]/mesh", True), ("mesh", True), ("^mesh$", False)):
+            with self.subTest(query=query):
+                plugin = SearchFilterPlugin(search_term=query)
+                self.assertEqual(plugin.filter_predicate(row), expected)
 
     async def test_filter_predicate_path_term_should_match_prim_path(self):
-        """Match a full prim path without reading nickname attributes."""
+        """Match a full prim path without reading the displayed name."""
         # Arrange
         plugin = SearchFilterPlugin()
         _set_search_term(plugin, "/RootNode/Props")
-        item = _make_item("HeroMesh", path="/RootNode/Props/HeroMesh")
+        item = Mock(spec_set=["path"], path="/RootNode/Props/HeroMesh")
 
         # Act
         result = plugin.filter_predicate(item)
@@ -165,24 +130,21 @@ class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
         # Assert
         self.assertTrue(result)
         self.assertTrue(plugin.filter_active)
-        item.data.GetName.assert_not_called()
-        item.data.GetAttribute.assert_not_called()
 
-    async def test_filter_predicate_nonmatching_path_returns_false_without_name_or_attribute_access(self):
-        """Reject a nonmatching path without reading the prim name or attributes."""
-        # Arrange
-        plugin = SearchFilterPlugin()
-        _set_search_term(plugin, "/RootNode/Props")
-        item = _make_item("HeroMesh", path="/RootNode/Characters/HeroMesh")
+    async def test_filter_predicate_nonmatching_or_pathless_row_returns_false_without_name_access(self):
+        """Reject path searches with a missing or nonmatching path without reading the name."""
+        for path in ("/RootNode/Characters/HeroMesh", None):
+            with self.subTest(path=path):
+                # Arrange
+                plugin = SearchFilterPlugin()
+                _set_search_term(plugin, "/RootNode/Props")
+                item = Mock(spec_set=["path"], path=path)
 
-        # Act
-        result = plugin.filter_predicate(item)
+                # Act
+                result = plugin.filter_predicate(item)
 
-        # Assert
-        self.assertFalse(result)
-        item.data.GetPath.assert_called_once()
-        item.data.GetName.assert_not_called()
-        item.data.GetAttribute.assert_not_called()
+                # Assert
+                self.assertFalse(result)
 
     async def test_filter_predicate_relative_path_term_should_match_prim_path(self):
         # Arrange
@@ -228,21 +190,6 @@ class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
         self.assertTrue(result)
         self.assertEqual(1, compile_mock.call_count)
 
-    async def test_filter_predicate_without_prepared_state_builds_current_search_state(self):
-        """Build matching state when the predicate is called directly."""
-        # Arrange
-        plugin = SearchFilterPlugin()
-        _set_search_term(plugin, "mesh")
-        item = _make_item("HeroMesh")
-
-        with patch.object(plugin, "_get_search_state", wraps=plugin._get_search_state) as get_search_state_mock:
-            # Act
-            result = plugin.filter_predicate(item)
-
-        # Assert
-        self.assertTrue(result)
-        get_search_state_mock.assert_called_once_with("mesh")
-
     async def test_on_edit_regex_term_should_activate_without_compiling(self):
         """Activate an edited regex term without preparing worker state."""
         # Arrange
@@ -261,46 +208,13 @@ class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
         # Arrange
         plugin = SearchFilterPlugin()
         _set_search_term(plugin, "[")
-        item = _make_item("HeroMesh")
+        item = Mock(spec_set=[])
 
         # Act
         result = plugin.filter_predicate(item)
 
         # Assert
         self.assertFalse(result)
-        item.data.GetPath.assert_not_called()
-        item.data.GetName.assert_not_called()
-        item.data.GetAttribute.assert_not_called()
-
-    async def test_filter_predicate_regex_name_miss_matches_only_valued_matching_nickname(self):
-        """Match regex nicknames only when their attributes hold matching values."""
-        test_cases = (
-            ("HeroMesh", "Hero.*", True, True),
-            ("HeroMesh", "Villain.*", True, False),
-            ("HeroMesh", "Hero.*", False, False),
-        )
-
-        for nickname, search_term, has_value, expected_result in test_cases:
-            with self.subTest(search_term=search_term, has_value=has_value):
-                # Arrange
-                plugin = SearchFilterPlugin()
-                item = _make_item("Mesh_001", nickname=nickname)
-                nickname_attr = item.data.GetAttribute("nickname")
-                item.data.GetAttribute.reset_mock()
-                nickname_attr.HasValue.return_value = has_value
-                _set_search_term(plugin, search_term)
-
-                # Act
-                result = plugin.filter_predicate(item)
-
-                # Assert
-                self.assertEqual(expected_result, result)
-                item.data.GetName.assert_called_once()
-                item.data.GetAttribute.assert_called_once_with("nickname")
-                if has_value:
-                    nickname_attr.Get.assert_called_once()
-                else:
-                    nickname_attr.Get.assert_not_called()
 
     async def test_build_filter_predicate_with_regex_term_compiles_once_for_multiple_items(self):
         """Compile refresh-local regex state once before evaluating multiple items."""
@@ -317,7 +231,49 @@ class TestSearchFilterPluginUnit(omni.kit.test.AsyncTestCase):
             results = [predicate(hero_item), predicate(villain_item)]
 
         # Assert
-        self.assertIsInstance(predicate, partial)
-        self.assertEqual(plugin.filter_predicate, predicate.func)
         self.assertEqual([True, False], results)
         compile_mock.assert_called_once_with("Hero.*", re.IGNORECASE)
+
+    async def test_nickname_change_after_two_builds_refreshes_active_search_once(self):
+        """Keep one nickname subscription when the filter UI builds again, and stop it when the filter is hidden."""
+        # Arrange
+        nickname_changed = Event(copy=True)
+        plugin = SearchFilterPlugin()
+        _set_search_term(plugin, "Found")
+        callback = Mock()
+        subscription = plugin.subscribe_filter_items_changed(callback)
+        window = ui.Window("SearchFilterNicknameTest")
+        self.addCleanup(window.destroy)
+        with patch.object(search, "_get_prim_name_core_instance") as core_lookup:
+            core_lookup.return_value.subscribe_nickname_changed.side_effect = partial(
+                EventSubscription, nickname_changed
+            )
+            with window.frame:
+                with ui.VStack():
+                    plugin.build_ui()
+                    plugin.build_ui()
+
+        # Act
+        nickname_changed()
+        refreshes_while_shown = callback.call_count
+        plugin.clear_subscriptions()
+        nickname_changed()
+
+        # Assert
+        self.assertEqual(refreshes_while_shown, 1)
+        self.assertEqual(callback.call_count, 1)
+        del subscription
+
+    async def test_nickname_change_without_search_term_does_not_refresh(self):
+        """Skip the new filter pass when no search is active."""
+        # Arrange
+        plugin = SearchFilterPlugin()
+        callback = Mock()
+        subscription = plugin.subscribe_filter_items_changed(callback)
+
+        # Act
+        plugin._on_nickname_changed()
+
+        # Assert
+        callback.assert_not_called()
+        del subscription

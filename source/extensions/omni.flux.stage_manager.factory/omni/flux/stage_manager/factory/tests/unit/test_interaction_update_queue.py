@@ -629,9 +629,9 @@ class TestStageManagerInteractionUpdateQueue(omni.kit.test.AsyncTestCase):
         self.assertTrue(relevant.is_display_name_candidate)
         self.assertTrue(rejected_candidate.is_display_name_candidate)
         self.assertFalse(ancestor.is_display_name_candidate)
-        self.assertEqual(("Shared", "World"), relevant.prepared_display_name)
-        self.assertEqual(("Shared", "Other"), ancestor.prepared_display_name)
-        self.assertEqual(("Child", None), rejected_candidate.prepared_display_name)
+        self.assertEqual(("Shared", "World"), relevant.relative_unique_stage_name)
+        self.assertEqual(("Shared", "Other"), ancestor.relative_unique_stage_name)
+        self.assertEqual(("Child", None), rejected_candidate.relative_unique_stage_name)
 
     async def test_context_update_queued_during_initial_frame_prevents_stale_context_publication(self):
         """Discard stale context work replaced during the initial frame wait."""

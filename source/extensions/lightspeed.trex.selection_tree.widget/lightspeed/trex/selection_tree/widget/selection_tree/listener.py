@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 import typing
 
-from lightspeed.common.constants import LSS_NICKNAME, REGEX_HASH
+from lightspeed.common.constants import REGEX_HASH
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
 from pxr import Tf, Usd
 
@@ -52,42 +52,26 @@ class USDListener:
             self._listener = None
 
     def _on_usd_changed(self, notice, sender):
+        """Refresh models after a prim resync on their stage."""
         for model in self.__models:
             # Compare by root layer identifier to handle stage object differences
             model_stage = model.stage
             if not model_stage or sender != model_stage:
                 continue
 
-            should_refresh = False
-
-            # Check for nickname attribute changes
-            for changed_path in notice.GetChangedInfoOnlyPaths():
-                if str(changed_path).endswith(LSS_NICKNAME):
-                    should_refresh = True
-                    break
-
-            # Check resynced paths for nickname or prim changes
-            if not should_refresh:
-                for resynced_path in notice.GetResyncedPaths():
-                    path_str = str(resynced_path)
-                    # Check for nickname attribute creation
-                    if path_str.endswith(LSS_NICKNAME):
-                        should_refresh = True
-                        break
-                    # Original hash-based prim check
-                    if "." in path_str:  # skip other attributes
-                        continue
-                    match = self.__regex_hash.match(path_str)
-                    if not match:
-                        continue
-                    prim = model_stage.GetPrimAtPath(resynced_path)
-                    if not prim.IsValid():
-                        continue
-                    should_refresh = True
-                    break
-
-            if should_refresh:
+            for resynced_path in notice.GetResyncedPaths():
+                path_str = str(resynced_path)
+                # Original hash-based prim check
+                if "." in path_str:  # skip other attributes
+                    continue
+                match = self.__regex_hash.match(path_str)
+                if not match:
+                    continue
+                prim = model_stage.GetPrimAtPath(resynced_path)
+                if not prim.IsValid():
+                    continue
                 model.refresh()
+                break
 
     def refresh_all(self):
         """Refresh all attributes"""

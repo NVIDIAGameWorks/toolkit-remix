@@ -32,6 +32,7 @@ class TestPrimTreeWidgetPlugin(omni.kit.test.AsyncTestCase):
         """Read the item icon once while building the icon branch."""
         # Arrange
         plugin = PrimTreeWidgetPlugin()
+        plugin.set_context_name("TestContext")
         item = Mock(tooltip="")
 
         # Act
@@ -48,7 +49,7 @@ class TestPrimTreeWidgetPlugin(omni.kit.test.AsyncTestCase):
         icon.assert_called_once_with()
         vstack.assert_called_once_with(width=0)
         self.assertEqual("TestIcon", image.call_args.kwargs["name"])
-        item.build_widget.assert_called_once_with()
+        item.build_widget.assert_called_once_with(context_name="TestContext")
 
     async def test_build_ui_without_icon_builds_spacer_and_item_widget(self):
         """Build the spacer fallback without rereading the item icon."""
@@ -71,7 +72,7 @@ class TestPrimTreeWidgetPlugin(omni.kit.test.AsyncTestCase):
         vstack.assert_not_called()
         image.assert_not_called()
         spacer.assert_called_once_with(height=0, width=0)
-        item.build_widget.assert_called_once_with()
+        item.build_widget.assert_called_once_with(context_name="")
 
     async def test_build_overview_uses_published_non_virtual_count_without_tree_traversal(self):
         """Render singular and plural published counts without traversing the visible tree."""

@@ -15,8 +15,6 @@
 * limitations under the License.
 """
 
-from .string_field import UsdPrimNameField
+from .extension import PrimNameCoreExtension, get_prim_name_core_instance
 
-__all__ = [
-    "UsdPrimNameField",
-]
+__all__ = ["PrimNameCoreExtension", "get_prim_name_core_instance"]

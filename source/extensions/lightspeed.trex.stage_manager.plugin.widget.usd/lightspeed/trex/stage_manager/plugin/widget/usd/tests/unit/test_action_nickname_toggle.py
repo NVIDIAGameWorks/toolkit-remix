@@ -20,17 +20,17 @@ __all__ = ["TestNicknameToggleActionWidgetPlugin"]
 from unittest.mock import Mock, patch
 
 import omni.kit.test
-from omni.flux.stage_manager.factory.plugins.tree_plugin import StageManagerTreeItem
-
-from ... import action_nickname_toggle
-from ...action_nickname_toggle import NicknameToggleActionWidgetPlugin
+from lightspeed.trex.stage_manager.plugin.widget.usd import action_nickname_toggle
+from lightspeed.trex.stage_manager.plugin.widget.usd.action_nickname_toggle import NicknameToggleActionWidgetPlugin
+from omni.flux.stage_manager.plugin.tree.usd.virtual_groups import VirtualGroupsItem
+from pxr import Sdf
 
 
 class TestNicknameToggleActionWidgetPlugin(omni.kit.test.AsyncTestCase):
-    """Test row nickname-toggle input handling."""
+    """Test the global overview control and the row context menu."""
 
-    async def test_build_overview_ui_release_forwards_button_without_argument_shifting(self):
-        """Overview releases forward the mouse button and modifiers to the toggle callback."""
+    async def test_header_release_toggles_global_nicknames_only_for_left_button(self):
+        """Toggle all nicknames only after a left-button release on the overview button."""
         for title, button, modifiers in (
             ("left_button_with_modifiers", 0, 8),
             ("right_button", 1, 0),
@@ -39,10 +39,11 @@ class TestNicknameToggleActionWidgetPlugin(omni.kit.test.AsyncTestCase):
                 # Arrange
                 plugin = NicknameToggleActionWidgetPlugin()
                 model = Mock()
+                core = Mock()
                 with (
                     patch.object(action_nickname_toggle.ui, "HStack"),
                     patch.object(action_nickname_toggle.ui, "Image") as image,
-                    patch.object(NicknameToggleActionWidgetPlugin, "_toggle_nickname") as toggle_nickname,
+                    patch.object(action_nickname_toggle, "_get_prim_name_core_instance", return_value=core),
                 ):
                     plugin.build_overview_ui(model)
                     mouse_released_fn = image.call_args.kwargs["mouse_released_fn"]
@@ -51,19 +52,72 @@ class TestNicknameToggleActionWidgetPlugin(omni.kit.test.AsyncTestCase):
                     mouse_released_fn(12, 34, button, modifiers)
 
                     # Assert
-                    toggle_nickname.assert_called_once_with(model, None, 12, 34, button, modifiers)
+                    if button == 0:
+                        core.toggle_global.assert_called_once_with()
+                    else:
+                        core.toggle_global.assert_not_called()
 
-    async def test_toggle_nickname_with_non_left_button_ignores_release(self):
-        """A non-left release leaves the row nickname state unchanged and unnotified."""
+    async def test_menu_shows_toggle_only_for_nonvirtual_prims_with_nicknames(self):
+        """Show the toggle for nonvirtual prims with nicknames, even if they are not editable."""
+        rows_with_expected_visibility = (
+            ("uneditable_prim_with_nickname", True, False, False, "Front Door", True),
+            ("editable_prim_without_nickname", True, False, True, None, False),
+            ("prim_with_empty_nickname", True, False, True, "", False),
+            ("virtual_row_with_nickname", True, True, False, "Front Door", False),
+            ("row_without_prim", False, False, False, None, False),
+        )
+        for title, has_prim, is_virtual, is_editable, nickname, expected in rows_with_expected_visibility:
+            with self.subTest(title=title):
+                # Arrange
+                item = (
+                    self._make_item("Door", is_virtual=is_virtual)
+                    if has_prim
+                    else VirtualGroupsItem("Group", data=None)
+                )
+                payload = {"model": Mock(), "item": item}
+                core = Mock()
+                core.has_nickname.side_effect = lambda path, value=nickname: (
+                    path == Sdf.Path("/World/Door") and bool(value)
+                )
+                with (
+                    patch.object(item, "is_prim_editable", return_value=is_editable),
+                    patch.object(action_nickname_toggle, "_get_prim_name_core_instance", return_value=core),
+                ):
+                    # Act
+                    visible = NicknameToggleActionWidgetPlugin._on_menu_toggle_nickname_show_fn(payload)
+
+                # Assert
+                self.assertIs(visible, expected)
+
+    async def test_menu_toggle_only_toggles_clicked_path(self):
+        """Toggle the clicked row when the selection contains a different prim."""
         # Arrange
-        model = Mock()
-        item = Mock(spec=StageManagerTreeItem)
-        item.nickname_field = Mock()
-        item.nickname_field.force_prim_name = False
+        payload = {"model": Mock(), "item": self._make_item("Door"), "selected_paths": ["/World/OtherDoor"]}
+        core = Mock()
 
         # Act
-        NicknameToggleActionWidgetPlugin()._toggle_nickname(model, item, button=1)
+        with patch.object(action_nickname_toggle, "_get_prim_name_core_instance", return_value=core):
+            NicknameToggleActionWidgetPlugin._on_menu_toggle_nickname(payload)
 
         # Assert
-        self.assertFalse(item.nickname_field.force_prim_name)
-        model.notify_item_changed.assert_not_called()
+        core.toggle_local.assert_called_once_with(Sdf.Path("/World/Door"))
+
+    async def test_menu_toggle_without_prim_leaves_nicknames_unchanged(self):
+        """Do not toggle a nickname when the clicked row has no prim."""
+        # Arrange
+        payload = {"model": Mock(), "item": VirtualGroupsItem("Group", data=None)}
+        core = Mock()
+
+        # Act
+        with patch.object(action_nickname_toggle, "_get_prim_name_core_instance", return_value=core):
+            NicknameToggleActionWidgetPlugin._on_menu_toggle_nickname(payload)
+
+        # Assert
+        core.toggle_local.assert_not_called()
+
+    @staticmethod
+    def _make_item(name: str, *, is_virtual: bool = False) -> VirtualGroupsItem:
+        """Create a row with a prim double for the corresponding path under `/World`."""
+        prim = Mock()
+        prim.GetPath.return_value = Sdf.Path(f"/World/{name}")
+        return VirtualGroupsItem(name, data=prim, is_virtual=is_virtual)

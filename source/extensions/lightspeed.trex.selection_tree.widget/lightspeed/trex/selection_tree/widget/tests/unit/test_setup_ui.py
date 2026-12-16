@@ -80,7 +80,6 @@ class TestSetupUI(AsyncTestCase):
         widget._ignore_empty_tree_selection_during_refresh = True
         widget._on_tree_selection_changed = Mock()
         widget.scroll_to_item = AsyncMock()
-        widget._SetupUI__refresh_delegate_gradients = Mock()
 
         async def expand(selection):
             selected_paths.return_value = ["/World/Other"]

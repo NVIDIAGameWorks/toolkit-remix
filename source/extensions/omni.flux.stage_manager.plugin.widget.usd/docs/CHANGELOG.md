@@ -1,6 +1,11 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.0.0]
+### Changed
+- `PrimTreeWidgetPlugin` gives the name of its USD context to `item.build_widget()`. A custom tree item must accept
+  `context_name`.
+
 ## [3.1.0]
 ### Added
 - Added an action-image option to preserve selection on left click while retaining right-click selection and context menus.

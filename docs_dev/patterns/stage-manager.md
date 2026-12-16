@@ -18,7 +18,7 @@ automatically set to the class name and is used to reference plugins in schema c
 | **ContextPlugin**     | `StageManagerContextPlugin`     | Provides data items to display (`get_items()`). One per stage manager. Has a `data_type` (NONE, USD, FILE) that constrains which listeners and interactions are compatible.                                             |
 | **InteractionPlugin** | `StageManagerInteractionPlugin` | Represents a tab. Orchestrates tree, filters, columns, and widgets. Has `compatible_data_type` that must match the context. Declares `compatible_filters`, `compatible_trees`, and `compatible_widgets` for validation. |
 | **TreePlugin**        | `StageManagerTreePlugin`        | Provides `TreeModel` (filtering, refresh, column count) and `TreeDelegate` (rendering, context menus). `TreeItem` represents individual items with display name, data, and optional nickname.                           |
-| **FilterPlugin**      | `StageManagerFilterPlugin`      | Implements `filter_predicate(item) -> bool` and can override `_refresh_filter_active()` to update the `filter_active` field when its current UI state is neutral. The interaction collection that owns it determines the phase: `context_filters` and `internal_context_filters` run during context preparation, while `filters` and `additional_filters` run during user filtering. `display` controls UI only. Fires `_on_filter_items_changed` when the user changes parameters.             |
+| **FilterPlugin**      | `StageManagerFilterPlugin`, `StageManagerViewFilterPlugin` | Implements `filter_predicate(item) -> bool` for a context item or a canonical row. `filter_active` controls matching and `display` controls UI visibility. Fires `_on_filter_items_changed` when parameters change. |
 | **ColumnPlugin**      | `StageManagerColumnPlugin`      | Groups widgets horizontally in the tree. Has `display_name` and `width` (Fraction/Percent/Pixel). Implements `build_ui()` for cells and `build_header()` for column headers.                                            |
 | **WidgetPlugin**      | `StageManagerWidgetPlugin`      | Individual cell widget inside a column. Implements `build_ui()` and `build_overview_ui()` (summary row). Fires `_on_item_clicked`.                                                                                      |
 | **ListenerPlugin**    | `StageManagerListenerPlugin`    | Subscribes to data change events (USD stage changes, layer mutations). Has `compatible_data_type` that must match the context.                                                                                          |
@@ -142,14 +142,21 @@ existing generation without rebuilding it.
 Reuse one filter when user filtering and context classification share the same domain rule. Lights, Custom Tags, and
 Categories use neutral internal configurations of their canonical filters to prepare context items. Materials use a
 separate internal binding filter because user filtering accepts meshes broadly while grouping retains only bound meshes.
-Interaction wiring determines when each filter runs: schema-defined `context_filters` and interaction-owned
-`internal_context_filters` run in the context worker after source collection and before `set_context_items()` and
-canonical tree construction. Do not duplicate a filter solely to run it in this phase.
 
-User filtering is a separate projection step. Only active plugins from the interaction's `filters` and
-`additional_filters` run against the retained context items after canonical construction; enabled internal filters still
-run during context preparation. A user-filter refresh changes the visible proxy hierarchy but does not redefine
-interaction membership or rebuild the canonical tree.
+`context_filters` and `internal_context_filters` run before tree construction. They accept only context filters, including
+in disabled entries and defaults. The base interaction's compatibility validator checks resolved defaults and prebuilt
+interactions.
+`filters` and `additional_filters` accept both types and run after tree construction.
+
+User context filters qualify rows by source path and include their consecutive pathless descendants and ancestors.
+View filters match each eligible occurrence. Both passes use OR within named categories and AND within `OTHER` and across
+categories. Projection keeps matches and their ancestors.
+
+Search trims query edges and skips blank input. Terms containing `/` are literal. Absolute paths match USD paths only.
+
+One pass prepares both user-filter groups before matching. Keep matching in `filter_predicate(item)`.
+Prepare reusable criteria once in `build_filter_predicate()` and bind
+them with `partial(self.filter_predicate, ...)`, as Search does for regexes.
 
 Ancestor retention separates interaction permission, tree capability, and the effective result. An interaction uses
 `allow_context_ancestors` to grant permission, while its selected tree uses `requires_context_ancestors` to state whether
@@ -167,12 +174,9 @@ for every compatible model.
 
 ### Refresh-owned prepared state
 
-Every `StageManagerItem` owns typed prepared state for one full context refresh. Internal context classifiers mark
-display-name candidates with `mark_display_name_candidate()` or store semantic results with `prepare_display_name()`
-and `prepare_group_memberships()`; tree models consume those memberships without depending on the classifier's name or
-repeating USD queries. Active user-filter configurations do not write this state. Do not use prepared state for shared
-filter, model, or UI state, or as a long-lived cache.
-`reset_filter_state()` retains prepared state for the wrapper's lifetime; destroying the wrapper clears it.
+Internal context classifiers prepare names and group memberships on refresh-owned `StageManagerItem` wrappers.
+`relative_unique_stage_name` gives the USD basename and optional immediate parent basename for prefix decisions.
+Tree models consume this data to avoid repeating USD queries. `reset_filter_state()` preserves it until wrapper destruction.
 
 Context predicates remain ordered, short-circuiting, cancellable, and off-thread. An item rejected by a schema context
 filter does not reach an internal classifier and therefore does not join the legacy display-name candidate set. An item
@@ -197,6 +201,13 @@ require another cache.
   behavior, regardless of mouse position. Selection traverses the published model and selects retained data-backed rows
   except `RootNode`. Synthetic virtual groups are excluded; hierarchy parents and descendants under collapsed branches
   are included. Text fields retain their native Ctrl+A behavior.
+
+### Main labels and row identity
+
+Search and grouped-tree sorting read the canonical row's `display_name`. USD rows and fields use the same naming path and
+prefix depth with the [prim-name core](../../source/extensions/omni.flux.prim_name.core/docs/README.md).
+The source path and original name keep identity and selection stable. Categories, Lights, and Custom Tags use the
+prepared relative stage name to include the immediate USD parent for duplicate names.
 
 ### Selection and framing
 
@@ -228,7 +239,7 @@ Keep existing row press gestures and action-specific reselection behavior separa
 | | Full context refresh | Filter-only refresh |
 | --- | --- | --- |
 | Trigger | Context or context-filter change | User-filter change |
-| Worker | Traverse USD, build a new canonical/proxy generation, then apply active filters. | Apply built filter predicates to retained context wrappers, then project the canonical hierarchy. |
+| Worker | Traverse USD, build a new canonical/proxy generation, then run both user-filter passes. | Run both user-filter passes on the existing generation. |
 | Publish | Replace the generation. Use `keep_alive_disabled()` through publication and one Kit update, restoring the prior value if the wrapper survives. | Reconnect existing proxies and publish visible indexes. Never call `_build_items()` or `refresh_model()`. |
 | Identity | Canonical items and proxies are replaced. | Canonical topology, proxies, and selection remain stable. |
 
@@ -255,15 +266,14 @@ unchanged topology.
   publication. Publication reconnects proxies and emits one global item notification.
 - New context work cancels obsolete work, and newer filter work supersedes older filter work. Filter edits received
   during a context refresh are coalesced into its published generation; captured-root checks reject stale filter results.
-- Filter-driven expansion is temporary and preserves the user's expansion cache. Pathless descendants of matching data
-  remain visible; unrelated pathless groups remain only when they contain visible descendants.
+- Filter-driven expansion is temporary and preserves the user's expansion cache.
 - `_build_items(items, cancel_event)` treats context wrappers as read-only, assigns stable item paths, and returns `None`
   when cancelled. `get_items_by_path(path)` returns all currently visible proxies, including grouped duplicates.
 
 Refresh telemetry spans worker execution through post-refresh work and records only trigger, status, and wrapper counts.
-`input_items_count` is the post-context wrapper count passed to canonical construction, before user filtering;
-`output_items_count` is the wrapper count retained after user filtering. These values are candidate counts, not canonical
-or visible row counts.
+`input_items_count` counts the wrappers passed to canonical construction after context preparation.
+`output_items_count` counts the wrappers retained by user context filters. Visible row counts reflect the final
+projection after view filtering.
 
 ---
 

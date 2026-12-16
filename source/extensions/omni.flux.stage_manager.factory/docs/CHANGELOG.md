@@ -1,6 +1,29 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [9.0.0]
+### Added
+- Added view filters for canonical tree rows and combined them with context filters in proxy projection.
+
+### Changed
+- Sort grouped trees by the rendered row label.
+- Renamed the prepared name accessors to `relative_unique_stage_name` and `prepare_relative_unique_stage_name()`.
+- `filter_items_by_category()` accepts prepared context predicates grouped by category.
+
+### Fixed
+- Reject view filters in context filter fields in the base interaction validator.
+
+### Removed
+- Removed `display_name_ancestor` from `StageManagerTreeItem`. Rows use `prefix_depth` to select a prefix.
+
+## [8.0.0]
+### Changed
+- `StageManagerTreeItem.build_widget` builds the name field from `omni.flux.prim_name.widget`.
+- `StageManagerTreeItem.build_widget` takes the USD context name and gives it to the name field.
+
+### Removed
+- Removed the nickname API from `StageManagerTreeItem`. Use `omni.flux.prim_name.core` for display and edit actions.
+
 ## [7.1.0]
 ### Added
 - Added a pure, overridable action-item query using filtered model selection and optional row-only targeting.

@@ -63,7 +63,7 @@ class _PreparedLookupFilterPlugin(StageManagerUSDFilterPlugin):
 
 
 class TestStageManagerUSDFilterPluginUnit(omni.kit.test.AsyncTestCase):
-    async def test_filter_active_should_only_be_declared_by_stage_manager_filter_plugin(self):
+    async def test_filter_active_should_be_inherited_by_usd_filters(self):
         # Arrange
         filter_classes = [
             StageManagerUSDFilterPlugin,
@@ -77,9 +77,10 @@ class TestStageManagerUSDFilterPluginUnit(omni.kit.test.AsyncTestCase):
         ]
 
         # Assert
-        self.assertIn("filter_active", StageManagerFilterPlugin.__annotations__)
+        self.assertIn("filter_active", StageManagerFilterPlugin.model_fields)
         for filter_class in filter_classes:
             with self.subTest(filter_class=filter_class.__name__):
+                self.assertIn("filter_active", filter_class.model_fields)
                 self.assertNotIn("filter_active", filter_class.__annotations__)
 
     async def test_model_post_init_should_refresh_filter_active_from_subclass_state(self):

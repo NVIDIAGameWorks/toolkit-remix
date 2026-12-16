@@ -52,7 +52,7 @@ class PrimTreeWidgetPlugin(_StageManagerUSDWidgetPlugin, _StageManagerMenuMixin)
                     ui.Spacer(width=0)
             else:
                 ui.Spacer(height=0, width=0)
-            item.build_widget()
+            item.build_widget(context_name=self._context_name)
 
     def build_overview_ui(self, model: _StageManagerTreeModel):
         """Build the visible Prim count overview."""

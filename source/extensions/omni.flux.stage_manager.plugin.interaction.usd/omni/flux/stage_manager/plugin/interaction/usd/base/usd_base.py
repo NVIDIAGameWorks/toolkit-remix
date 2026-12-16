@@ -28,7 +28,6 @@ from omni.flux.stage_manager.factory import StageManagerTreeItemProxy as _StageM
 from omni.flux.stage_manager.factory.plugins import StageManagerInteractionPlugin as _StageManagerInteractionPlugin
 from omni.flux.utils.common import EventSubscription as _EventSubscription
 from omni.flux.utils.common.prims import get_omni_prims as _get_omni_prims
-from omni.flux.utils.common.prims import get_proto_from_prim as _get_proto_from_prim
 from pxr import Sdf, Usd
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -41,7 +40,9 @@ class RefreshRule(BaseModel):
 
 class USDEventFilteringRules(BaseModel):
     ignore_properties_events: list[str] = Field(
-        default=["xformOpOrder"], description="List of property names to ignore"
+        # The prim name field updates its own label when a nickname changes.
+        default=["xformOpOrder", "nickname"],
+        description="List of property names to ignore",
     )
     ignore_property_prefix_events: list[str] = Field(
         default=["ui:"], description="List of property name prefixes to ignore"
@@ -366,38 +367,15 @@ class StageManagerUSDInteractionPlugin(_StageManagerInteractionPlugin, abc.ABC):
         """
         changed_info_only_paths = notice.GetChangedInfoOnlyPaths()
         resynced_paths = notice.GetResyncedPaths()
+        # The first nickname on a prim also creates empty `over` specs, which arrive as prim paths with no changed
+        # fields. Skip these only if all property changes are ignored. A first transform also creates an `over`, which
+        # can change layer-based filters, such as Edit State.
+        property_paths = [path for path in (*resynced_paths, *changed_info_only_paths) if path.IsPropertyPath()]
+        skip_empty_overs = bool(property_paths) and all(
+            path.name in self.filtering_rules.ignore_properties_events for path in property_paths
+        )
 
-        def is_nickname_path(path):
-            return path.IsPropertyPath() and path.name == "nickname"
-
-        # Check for nickname-only changes and handle with lightweight update
-        nickname_prim_paths = set()
-        for path in changed_info_only_paths:
-            if is_nickname_path(path):
-                nickname_prim_paths.add(path.GetPrimPath())
-
-        # Also check resynced paths for nickname attribute creation
-        for path in resynced_paths:
-            if is_nickname_path(path):
-                nickname_prim_paths.add(path.GetPrimPath())
-
-        if nickname_prim_paths:
-            # Filter out nickname changes from the paths we'll check below
-            non_nickname_info_paths = [p for p in changed_info_only_paths if not is_nickname_path(p)]
-            non_nickname_resync_paths = [p for p in resynced_paths if not is_nickname_path(p)]
-
-            # If only nicknames changed, do lightweight update and return
-            if not non_nickname_info_paths and not non_nickname_resync_paths:
-                self._update_nickname_items(nickname_prim_paths)
-                return
-
-            # Otherwise, do lightweight update for nicknames and continue with normal processing
-            self._update_nickname_items(nickname_prim_paths)
-            # Update the paths for further processing
-            changed_info_only_paths = non_nickname_info_paths
-            resynced_paths = non_nickname_resync_paths
-
-        def get_refreshable_paths(paths: list):
+        def get_refreshable_paths(paths: list, info_only: bool = False):
             result = []
             for path in paths:
                 if path.IsPropertyPath():
@@ -425,6 +403,8 @@ class StageManagerUSDInteractionPlugin(_StageManagerInteractionPlugin, abc.ABC):
                 # Don't refresh the stage manager when Custom Layer Data is updated
                 # This should include camera updates on newer mods
                 changed_fields = notice.GetChangedFields(path)
+                if info_only and skip_empty_overs and not changed_fields and not path.IsPropertyPath():
+                    continue
                 if (
                     self.filtering_rules.ignore_custom_layer_data_events
                     and bool(changed_fields)
@@ -441,7 +421,7 @@ class StageManagerUSDInteractionPlugin(_StageManagerInteractionPlugin, abc.ABC):
 
         refreshable_resynced_paths = get_refreshable_paths(resynced_paths) if resynced_paths else []
         refreshable_changed_info_only_paths = (
-            get_refreshable_paths(changed_info_only_paths) if changed_info_only_paths else []
+            get_refreshable_paths(changed_info_only_paths, info_only=True) if changed_info_only_paths else []
         )
         if not refreshable_resynced_paths and not refreshable_changed_info_only_paths:
             return
@@ -465,26 +445,6 @@ class StageManagerUSDInteractionPlugin(_StageManagerInteractionPlugin, abc.ABC):
                 if value.endswith(rule.end):
                     return True
         return False
-
-    def _update_nickname_items(self, prim_paths: set):
-        """
-        Lightweight update for items whose nicknames changed.
-        Only reloads the nickname and rebuilds the affected item widgets.
-
-        Args:
-            prim_paths: Set of Sdf.Path objects for prims whose nicknames changed
-        """
-
-        def matches_prim_path(item: _StageManagerTreeItemProxy) -> bool:
-            original_item = item.original_tree_item
-            if not original_item.data:
-                return False
-            prim = _get_proto_from_prim(original_item.data)
-            return prim and (prim.GetPath() in prim_paths)
-
-        # Find affected items and reload their nicknames
-        for item in self.tree.model.find_items(matches_prim_path):
-            self.tree.model.notify_item_changed(item)  # Rebuild only this widget
 
     def _should_expand_filtered_items(self) -> bool:
         return any(filter_plugin.enabled and filter_plugin.filter_active for filter_plugin in self.filters) or any(

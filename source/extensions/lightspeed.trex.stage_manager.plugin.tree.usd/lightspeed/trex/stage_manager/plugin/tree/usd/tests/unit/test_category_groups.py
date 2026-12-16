@@ -18,11 +18,10 @@
 import threading
 from unittest import mock
 
+from lightspeed.trex.stage_manager.plugin.tree.usd.category_groups import CategoryGroupsModel
 from omni.kit.test import AsyncTestCase
-from omni.flux.stage_manager.factory import StageManagerItem
+from omni.flux.stage_manager.factory import StageManagerItem, StageManagerUtils
 from pxr import Sdf
-
-from ...category_groups import CategoryGroupsModel
 
 __all__ = ["TestCategoryGroupsModel"]
 
@@ -59,28 +58,39 @@ class TestCategoryGroupsModel(AsyncTestCase):
         # Assert
         self.assertIsNone(result)
 
-    async def test_build_items_with_worker_data_creates_category_groups(self):
-        """Build category groups from prepared category and display-name data."""
+    async def test_build_items_preserves_prepared_prefixes_across_categories(self):
+        """Use the prepared parent prefix on every occurrence of a duplicate USD name."""
         # Arrange
-        category_attr = _SKY_ATTRIBUTE
-        category_display_name = "Sky"
         model = CategoryGroupsModel()
         items = []
-        for path in ("/Cube", "/World/Cube"):
+        for path, categories in (
+            ("/World/A/Cube", (_SKY_ATTRIBUTE,)),
+            ("/World/B/Cube", (_SKY_ATTRIBUTE, _WORLD_UI_ATTRIBUTE)),
+            ("/World/C/Tree", (_SKY_ATTRIBUTE,)),
+        ):
             prim = _make_prim(path, "Mesh")
             prim.GetAttributes.side_effect = AssertionError("Category groups must not rescan USD attributes")
             item = StageManagerItem(path, data=prim)
-            item.prepare_group_memberships((category_attr,))
-            item.prepare_display_name(("Cube", "/" if path == "/Cube" else "World"))
+            item.prepare_group_memberships(categories)
             items.append(item)
+        for item, name in StageManagerUtils.get_unique_names(items).items():
+            item.prepare_relative_unique_stage_name(name)
 
         # Act
         root_items = _build(model, items)
 
         # Assert
-        self.assertEqual([category_display_name], [item.display_name for item in root_items])
-        self.assertEqual(["Cube", "Cube"], [item.display_name for item in root_items[0].children])
-        self.assertEqual(["/", "World"], [item.display_name_ancestor for item in root_items[0].children])
+        self.assertEqual(
+            {
+                "Sky": {
+                    "/World/A/Cube": 1,
+                    "/World/B/Cube": 1,
+                    "/World/C/Tree": 0,
+                },
+                "World UI": {"/World/B/Cube": 1},
+            },
+            {group.display_name: {item.path: item.prefix_depth for item in group.children} for group in root_items},
+        )
 
     async def test_build_items_with_multiple_categories_adds_item_to_each_group(self):
         """Attach an item to every prepared category group."""
@@ -90,7 +100,7 @@ class TestCategoryGroupsModel(AsyncTestCase):
         prim.GetAttributes.side_effect = AssertionError("Category groups must not rescan USD attributes")
         item = StageManagerItem("/World/Cube", data=prim)
         item.prepare_group_memberships(categories)
-        item.prepare_display_name(("Cube", None))
+        item.prepare_relative_unique_stage_name(("Cube", None))
 
         # Act
         root_items = _build(CategoryGroupsModel(), [item])

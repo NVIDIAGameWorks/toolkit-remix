@@ -94,20 +94,31 @@ class TestMeshGroupsModel(AsyncTestCase):
         # Arrange
         model = MeshGroupsModel()
         mesh_prim = _make_prim("/RootNode/meshes/mesh_0AB745B8BEE1F16B", "Mesh")
+        nested_mesh_path = "/RootNode/meshes/mesh_0AB745B8BEE1F16C/mesh"
+        nested_mesh_prim = _make_prim(nested_mesh_path, "Mesh")
         instance_prim = _make_prim("/RootNode/instances/inst_0AB745B8BEE1F16B_0", "Xform")
         items = [
             StageManagerItem("/RootNode/meshes/mesh_0AB745B8BEE1F16B", data=mesh_prim),
+            StageManagerItem(nested_mesh_path, data=nested_mesh_prim),
             StageManagerItem("/RootNode/instances/inst_0AB745B8BEE1F16B_0", data=instance_prim),
         ]
 
         # Act
         with (
-            mock.patch.object(mesh_groups, "_is_mesh_prototype", side_effect=lambda prim: prim is mesh_prim),
+            mock.patch.object(
+                mesh_groups, "_is_mesh_prototype", side_effect=lambda prim: prim in (mesh_prim, nested_mesh_prim)
+            ),
             mock.patch.object(mesh_groups, "_is_instance", side_effect=lambda prim: prim is instance_prim),
             mock.patch.object(mesh_groups, "_is_empty_mesh_prim", return_value=False),
         ):
             root_items = _build(model, items)
 
         # Assert
-        self.assertEqual(["mesh_0AB745B8BEE1F16B"], [item.display_name for item in root_items])
-        self.assertEqual(["inst_0AB745B8BEE1F16B_0"], [item.display_name for item in root_items[0].children])
+        mesh_header, nested_mesh_header = root_items
+        self.assertEqual("mesh_0AB745B8BEE1F16B", mesh_header.display_name)
+        self.assertEqual(["inst_0AB745B8BEE1F16B_0"], [item.display_name for item in mesh_header.children])
+        self.assertIsNone(mesh_header.name_path)
+        self.assertEqual("mesh_0AB745B8BEE1F16C", nested_mesh_header.display_name)
+        self.assertEqual(Sdf.Path(nested_mesh_path).GetParentPath(), nested_mesh_header.name_path)
+        self.assertIs(nested_mesh_prim, nested_mesh_header.data)
+        self.assertEqual(nested_mesh_path, nested_mesh_header.path)

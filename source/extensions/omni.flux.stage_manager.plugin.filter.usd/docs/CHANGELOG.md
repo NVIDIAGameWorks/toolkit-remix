@@ -1,6 +1,16 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.0.0]
+### Changed
+- Search matches full row labels and source paths, and trims surrounding whitespace from queries.
+
+## [3.0.2]
+### Changed
+- Stage Manager search reads nicknames from `omni.flux.prim_name.core`. Prim names and paths still match. An active
+  search applies again when a stored nickname changes, but not when nickname visibility changes. Search matches the
+  nickname that a row shows, so `Door_1` finds only the instance `inst_<HASH>_1`.
+
 ## [3.0.1]
 ### Fixed
 - Used shared schema-aware light classification in the Light filter to recognize supported derived and versioned light schemas.

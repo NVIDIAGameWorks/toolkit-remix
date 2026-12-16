@@ -1,0 +1,32 @@
+[package]
+kit_sdk_version = "110.*"
+version = "1.0.0"
+authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
+title = "Flux Prim Name Widget"
+description = "Shows a USD prim name and provides an inline nickname editor."
+readme = "docs/README.md"
+changelog = "docs/CHANGELOG.md"
+category = "internal"
+keywords = ["kit", "flux", "prim", "nickname", "widget"]
+icon = "data/images/icon.png"
+preview_image = "data/images/preview.png"
+
+[dependencies]
+"omni.flux.prim_name.core" = {}
+"omni.flux.utils.common" = {}
+"omni.ui" = {}
+"omni.usd" = {}
+
+[[python.module]]
+name = "omni.flux.prim_name.widget"
+
+[[test]]
+dependencies = [
+    "omni.flux.tests.dependencies",
+]
+
+[[test]]
+name = "startup"
+dependencies = [
+    "omni.flux.tests.dependencies",
+]

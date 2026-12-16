@@ -55,7 +55,6 @@ class MaterialGroupsModel(_VirtualGroupsModel):
         display_name: str,
         data: Usd.Prim | None,
         tooltip: str = "",
-        display_name_ancestor: str = "",
         is_virtual: bool = False,
     ) -> MaterialGroupsItem:
         """
@@ -65,7 +64,6 @@ class MaterialGroupsModel(_VirtualGroupsModel):
             display_name: The name to display in the tree.
             data: The USD prim this item represents, or None for material group headers.
             tooltip: The tooltip text to display on hover.
-            display_name_ancestor: Ancestor path prefix for disambiguation.
             is_virtual: Whether this is a virtual grouping node (material header).
 
         Returns:
@@ -76,7 +74,6 @@ class MaterialGroupsModel(_VirtualGroupsModel):
             data=data,
             tooltip=tooltip,
             is_virtual=is_virtual,
-            display_name_ancestor=display_name_ancestor,
         )
 
     def _build_items(
@@ -120,10 +117,8 @@ class MaterialGroupsModel(_VirtualGroupsModel):
         for item in mesh_items:
             if cancel_event.is_set():
                 return None
-            # Grab item name and parent name for hierarchy labeling
             prim_path = item.data.GetPath()
-            item_name = prim_path.name
-            parent_name = prim_path.GetParentPath().name
+            prefix_depth = 1 if prim_path.GetParentPath().name else 0
 
             for parent_material_path in item.prepared_group_memberships:
                 if cancel_event.is_set():
@@ -131,11 +126,11 @@ class MaterialGroupsModel(_VirtualGroupsModel):
                 # Create the mesh children per parent material
                 if parent_material_path in tree_items:
                     mat_tree_item = self._build_item(
-                        item_name,
+                        prim_path.name,
                         item.data,
                         tooltip=str(prim_path),
-                        display_name_ancestor=parent_name,
                     )
+                    mat_tree_item.prefix_depth = prefix_depth
                     mat_tree_item.path = str(prim_path)
                     mat_tree_item.parent = tree_items[parent_material_path]
 

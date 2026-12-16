@@ -693,26 +693,6 @@ class TestStageManagerUSDInteractionPlugin(AsyncTestCase):
         # Assert
         self.assertEqual(("/World/Cube",), paths)
 
-    async def test_update_nickname_items_matches_canonical_data_and_notifies_proxy(self):
-        """Match nickname changes through canonical data and notify the proxy."""
-        # Arrange
-        plugin = self._make_plugin()
-        prim = mock.Mock()
-        prim.GetPath.return_value = Sdf.Path("/World/Cube")
-        original_item = SimpleNamespace(data=prim)
-        proxy_item = SimpleNamespace(original_tree_item=original_item)
-        plugin.tree.model.find_items.side_effect = lambda predicate: [proxy_item] if predicate(proxy_item) else []
-
-        with mock.patch(
-            "omni.flux.stage_manager.plugin.interaction.usd.base.usd_base._get_proto_from_prim",
-            return_value=prim,
-        ):
-            # Act
-            plugin._update_nickname_items({Sdf.Path("/World/Cube")})
-
-        # Assert
-        plugin.tree.model.notify_item_changed.assert_called_once_with(proxy_item)
-
     async def test_delayed_programmatic_empty_tree_selection_does_not_clear_usd_selection(self):
         # Arrange
         plugin = self._make_plugin()
@@ -984,6 +964,56 @@ class TestStageManagerUSDInteractionPlugin(AsyncTestCase):
             # Assert
             queue_update.assert_called_once_with(update_context_items=True)
 
+    async def test_nickname_property_change_does_not_queue_update(self):
+        """Leave the rows and the open name editor to the prim name field when a nickname changes."""
+        for title, notice_kwargs in (
+            ("changed", {"changed_info_only_paths": [Sdf.Path("/World/Cube.nickname")]}),
+            ("created", {"resynced_paths": [Sdf.Path("/World/Cube.nickname")]}),
+        ):
+            with self.subTest(title=title):
+                # Arrange
+                plugin = self._make_plugin()
+                notice = self._make_notice(**notice_kwargs)
+
+                with mock.patch.object(plugin, "_queue_update") as queue_update:
+                    # Act
+                    plugin._on_usd_event_occurred(notice)
+
+                    # Assert
+                    queue_update.assert_not_called()
+
+    async def test_first_nickname_on_prim_without_root_spec_does_not_queue_update(self):
+        """Ignore the empty `over` specs that the first nickname creates in the root layer."""
+        # Arrange
+        plugin = self._make_plugin()
+        notice = self._make_notice(
+            changed_info_only_paths=[Sdf.Path("/World"), Sdf.Path("/World/Cube")],
+            resynced_paths=[Sdf.Path("/World/Cube.nickname")],
+        )
+
+        with mock.patch.object(plugin, "_queue_update") as queue_update:
+            # Act
+            plugin._on_usd_event_occurred(notice)
+
+            # Assert
+            queue_update.assert_not_called()
+
+    async def test_first_transform_on_prim_without_spec_refreshes_context_items(self):
+        """Refresh layer-based filters, such as Edit State, when a first transform creates an empty `over`."""
+        # Arrange
+        plugin = self._make_plugin()
+        notice = self._make_notice(
+            changed_info_only_paths=[Sdf.Path("/World"), Sdf.Path("/World/Cube")],
+            resynced_paths=[Sdf.Path("/World/Cube.xformOp:translate"), Sdf.Path("/World/Cube.xformOpOrder")],
+        )
+
+        with mock.patch.object(plugin, "_queue_update") as queue_update:
+            # Act
+            plugin._on_usd_event_occurred(notice)
+
+            # Assert
+            queue_update.assert_called_once_with(update_context_items=True)
+
     async def test_force_refresh_property_resync_matching_property_name_refreshes_context_items(self):
         # Arrange
         plugin = self._make_plugin()
@@ -1066,9 +1096,11 @@ class TestStageManagerUSDInteractionPlugin(AsyncTestCase):
             queue_update.assert_called_once_with(update_context_items=False)
 
     async def test_prim_info_only_path_refreshes_context_items(self):
+        """Refresh the tree for a prim metadata change, such as `kind`."""
         # Arrange
         plugin = self._make_plugin()
         notice = self._make_notice(changed_info_only_paths=[Sdf.Path("/World/Cube")])
+        notice.GetChangedFields.return_value = ["kind"]
 
         with mock.patch.object(plugin, "_queue_update") as queue_update:
             # Act

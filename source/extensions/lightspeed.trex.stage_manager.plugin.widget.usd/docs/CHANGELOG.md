@@ -1,6 +1,14 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [5.0.0]
+### Added
+- Added an end-to-end test for the nickname on a Meshes header row.
+
+### Changed
+- Stage Manager nickname actions use `omni.flux.prim_name.core`. Row actions no longer request a tree refresh.
+- Removed the nickname toggle icon from Stage Manager rows. In custom schemas, use the nickname dot from `omni.flux.prim_name.widget`.
+
 ## [4.1.2]
 ### Fixed
 - Preserved the current selection when creating or removing a particle system through a row action.

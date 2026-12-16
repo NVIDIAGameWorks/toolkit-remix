@@ -1,6 +1,19 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.0.0]
+### Changed
+- Moved prim name labels, nickname indicators, and inline editor styles into the app theme.
+
+### Fixed
+- Gave the ancestor prefix of a prim name its own font. Only the parts of the name that show a nickname are italic.
+
+### Removed
+- Removed `StringField::StageManagerTreeItemNoNickname`, `StringField::StageManagerTreeItemNickname`, and
+  `StringField::StageManagerTreeItemEditable`. Use `Label::PrimName` and `Label::PrimNameWithNickname` for names.
+  Use `Label::PrimNamePrefix` and `Label::PrimNamePrefixWithNickname` for ancestor prefixes.
+  Use `StringField::PrimNameEditor` for the inline editor.
+
 ## [1.30.0]
 ### Added
 - Added the `AddOnBadgeBuiltIn`, `AddOnBadgeInstalled`, and `AddOnBadgeAvailable` styles for the Add-Ons window status badges.

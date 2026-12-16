@@ -48,7 +48,7 @@ class StageManagerItem:
         self._is_valid = None
         self._is_child_valid = None
         self._is_display_name_candidate = False
-        self._prepared_display_name: tuple[str, str | None] | None = None
+        self._relative_unique_stage_name: tuple[str, str | None] | None = None
         self._prepared_group_memberships: tuple[str, ...] | None = None
 
     @property
@@ -81,15 +81,15 @@ class StageManagerItem:
         return self._is_display_name_candidate
 
     @property
-    def prepared_display_name(self) -> tuple[str, str | None]:
-        """Return the display name prepared for this context refresh.
+    def relative_unique_stage_name(self) -> tuple[str, str | None]:
+        """Return the USD basename and optional immediate parent basename prepared for this refresh.
 
         Raises:
             RuntimeError: If no display name was prepared for this item.
         """
-        if self._prepared_display_name is None:
+        if self._relative_unique_stage_name is None:
             raise RuntimeError(f"Display name is not prepared for item {self.identifier!r}.")
-        return self._prepared_display_name
+        return self._relative_unique_stage_name
 
     @property
     def prepared_group_memberships(self) -> tuple[str, ...]:
@@ -158,13 +158,13 @@ class StageManagerItem:
         """Mark this item as a display-name preparation candidate."""
         self._is_display_name_candidate = True
 
-    def prepare_display_name(self, value: tuple[str, str | None]) -> None:
-        """Store the display name prepared for this context refresh.
+    def prepare_relative_unique_stage_name(self, value: tuple[str, str | None]) -> None:
+        """Store the relative stage name prepared for this context refresh.
 
         Args:
-            value: Display name and optional parent name.
+            value: USD basename and optional immediate parent basename.
         """
-        self._prepared_display_name = value
+        self._relative_unique_stage_name = value
 
     def prepare_group_memberships(self, values: Iterable[str]) -> None:
         """Store immutable group memberships for this context refresh.
@@ -200,6 +200,6 @@ class StageManagerItem:
     def destroy(self):
         """Release data owned by this context wrapper."""
         self._is_display_name_candidate = False
-        self._prepared_display_name = None
+        self._relative_unique_stage_name = None
         self._prepared_group_memberships = None
         reset_default_attrs(self)

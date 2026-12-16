@@ -1573,7 +1573,7 @@ class TestSelectionTreeWidget(AsyncTestCase):
         await ui_test.human_delay(50)
         self.assertTrue(category_button.widget.visible)
 
-        items = ui_test.find_all(f"{_window.title}//Frame/**/ScrollingFrame[*].name=='TreePanelBackground'")
+        items = ui_test.find_all(f"{_window.title}//Frame/**/Rectangle[*].identifier=='item_row'")
 
         await items[1].click()
         await ui_test.human_delay(60)

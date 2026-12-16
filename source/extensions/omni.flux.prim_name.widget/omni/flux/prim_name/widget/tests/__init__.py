@@ -14,3 +14,7 @@
 * See the License for the specific language governing permissions and
 * limitations under the License.
 """
+
+from omni.flux.prim_name.widget.tests.e2e.test_nickname_indicator import TestNicknameIndicator
+
+__all__ = ["TestNicknameIndicator"]

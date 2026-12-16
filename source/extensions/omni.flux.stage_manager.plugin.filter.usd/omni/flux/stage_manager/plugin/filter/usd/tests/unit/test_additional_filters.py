@@ -21,7 +21,7 @@ import carb
 import omni.kit.test
 import omni.kit.ui_test as ui_test
 import omni.ui as ui
-from omni.flux.stage_manager.factory.plugins.filter_plugin import FilterCategory
+from omni.flux.stage_manager.factory.plugins.filter_plugin import FilterCategory, StageManagerViewFilterPlugin
 from omni.flux.stage_manager.plugin.filter.usd.additional_filters import (
     EXCLUDE_FILTERS,
     AdditionalFilterPlugin,
@@ -36,6 +36,7 @@ from omni.flux.stage_manager.plugin.filter.usd.base import (
     StageManagerUSDFilterPlugin,
     ToggleableUSDFilterPlugin,
 )
+from omni.flux.stage_manager.plugin.filter.usd.search import SearchFilterPlugin
 from pydantic import Field
 
 __all__ = ["TestAdditionalFiltersUnit"]
@@ -294,24 +295,24 @@ class TestAdditionalFiltersUnit(omni.kit.test.AsyncTestCase):
         self.assertEqual([], result)
 
     async def test_get_available_filters_excludes_filters_by_name(self):
-        # Arrange: a filter whose name matches one of the EXCLUDE_FILTERS entries
+        # Arrange
         plugin = AdditionalFilterPlugin()
         excluded_filter = Mock(spec=StageManagerUSDFilterPlugin)
         excluded_filter.name = EXCLUDE_FILTERS[0]  # e.g. "AdditionalFilterPlugin"
 
         interaction_mock = Mock()
-        interaction_mock.filters = [excluded_filter]
+        interaction_mock.filters = [excluded_filter, SearchFilterPlugin()]
         interaction_mock.additional_filters = []
 
-        with patch(_CORE_PATCH) as core_mock:
+        with patch(_CORE_PATCH) as core_mock, patch.object(carb, "log_error") as log_error_mock:
             core_mock.return_value.get_active_interaction.return_value = interaction_mock
 
             # Act
             result = plugin._get_available_filters()
 
-        # Assert: excluded filter is not in result
-        result_filters = [item[0] for item in result]
-        self.assertNotIn(excluded_filter, result_filters)
+        # Assert
+        self.assertEqual([], result)
+        log_error_mock.assert_not_called()
 
     async def test_get_available_filters_excludes_non_usd_filter_plugin_and_logs_error(self):
         # Arrange: a filter that is NOT a StageManagerUSDFilterPlugin subclass
@@ -337,12 +338,12 @@ class TestAdditionalFiltersUnit(omni.kit.test.AsyncTestCase):
         self.assertNotIn(non_usd_filter, result_filters)
         self.assertEqual(1, log_error_mock.call_count)
 
-    async def test_get_available_filters_sorts_by_category_then_display_name(self):
+    async def test_get_available_filters_sorts_context_and_view_filters_by_category_then_name(self):
         # Arrange: filters in scrambled category/name order
         plugin = AdditionalFilterPlugin()
 
-        def _make_filter(display_name, category):
-            f = Mock(spec=StageManagerUSDFilterPlugin)
+        def _make_filter(display_name, category, filter_type=StageManagerUSDFilterPlugin):
+            f = Mock(spec=filter_type)
             f.name = display_name
             f.display_name = display_name
             f.filter_category = category
@@ -352,7 +353,7 @@ class TestAdditionalFiltersUnit(omni.kit.test.AsyncTestCase):
         f_group_a = _make_filter("A Group Filter", FilterCategory.GROUP)
         f_other_z = _make_filter("Z Other Filter", FilterCategory.OTHER)
         f_prims_a = _make_filter("A Prims Filter", FilterCategory.PRIMS)
-        f_other_a = _make_filter("A Other Filter", FilterCategory.OTHER)
+        f_other_a = _make_filter("A Other Filter", FilterCategory.OTHER, StageManagerViewFilterPlugin)
 
         interaction_mock = Mock()
         interaction_mock.filters = [f_prims_b, f_group_a, f_other_z, f_prims_a, f_other_a]

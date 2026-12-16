@@ -21,48 +21,47 @@ import asyncio
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING
 
 from omni.flux.utils.common.task_budget import WorkerYieldBudget
 
 from .items import StageManagerItem
 from .plugins.filter_plugin import FilterCategory as _FilterCategory
 from .plugins.filter_plugin import StageManagerFilterPlugin as _StageManagerFilterPlugin
+from .plugins.filter_plugin import StageManagerViewFilterPlugin as _StageManagerViewFilterPlugin
+
+if TYPE_CHECKING:
+    from .plugins.tree_plugin import StageManagerTreeItem as _StageManagerTreeItem
 
 _FILTER_WORKER_YIELD_SECONDS = 0.004
 
 
 def _filter_result_closed(
-    universe: set[StageManagerItem],
+    candidates: dict[StageManagerItem, StageManagerItem],
     predicate: Callable[[StageManagerItem], bool],
-    ancestor_universe: set[StageManagerItem] | None = None,
     cancel_event: threading.Event | None = None,
-) -> set[StageManagerItem] | None:
-    """
-    Return the set of items that would be returned by filter_items with a single predicate
-    (items passing the predicate plus all their ancestors that are in ancestor_universe).
-    When narrowing (e.g. sequential AND), pass the same set for universe and ancestor_universe
-    so ruled-out items are not added back.
-    """
-    if ancestor_universe is None:
-        ancestor_universe = universe
-    pass_set = set()
-    for item in universe:
+) -> dict[StageManagerItem, StageManagerItem] | None:
+    """Keep matching context items and their eligible ancestors, or return None on cancellation."""
+    result = {}
+    for key, item in candidates.items():
         if cancel_event and cancel_event.is_set():
             return None
         if predicate(item):
-            pass_set.add(item)
-    result = set(pass_set)
-    for item in pass_set:
-        if cancel_event and cancel_event.is_set():
-            return None
-        current = item.parent
-        while current is not None:
+            result[key] = item
+
+    for item in tuple(result.values()):
+        ancestor = item.parent
+        while ancestor is not None:
             if cancel_event and cancel_event.is_set():
                 return None
-            if current in ancestor_universe:
-                result.add(current)
-            current = current.parent
-    return result
+            if result.get(ancestor) is ancestor:
+                break
+            if ancestor in candidates:
+                result[ancestor] = candidates[ancestor]
+            ancestor = ancestor.parent
+        if cancel_event and cancel_event.is_set():
+            return None
+    return None if cancel_event and cancel_event.is_set() else result
 
 
 class StageManagerUtils:
@@ -121,21 +120,53 @@ class StageManagerUtils:
                 worker_yield_budget.checkpoint()
         return result
 
-    @classmethod
+    @staticmethod
+    def build_category_predicates(
+        filter_plugins: Iterable[_StageManagerFilterPlugin | _StageManagerViewFilterPlugin],
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict[_FilterCategory, list[Callable]], Callable[["_StageManagerTreeItem"], bool] | None]:
+        """Build context predicates and the view matcher, returning empty results on cancellation."""
+        category_predicates = {}
+        view_predicates = {}
+        for plugin in filter_plugins:
+            if cancel_event and cancel_event.is_set():
+                return {}, None
+            if plugin.filter_active:
+                predicates = (
+                    view_predicates if isinstance(plugin, _StageManagerViewFilterPlugin) else category_predicates
+                )
+                predicates.setdefault(plugin.filter_category, []).append(plugin.build_filter_predicate())
+        if cancel_event and cancel_event.is_set():
+            return {}, None
+        if not view_predicates:
+            return category_predicates, None
+
+        groups = [
+            (any if category.is_or else all, view_predicates[category])
+            for category in _FilterCategory
+            if category in view_predicates
+        ]
+
+        def matches(row: "_StageManagerTreeItem") -> bool:
+            """Check the row against each active category."""
+            return all(combine(predicate(row) for predicate in group) for combine, group in groups)
+
+        return category_predicates, matches
+
+    @staticmethod
     def filter_items_by_category(
-        cls,
         items: list[StageManagerItem],
-        filter_plugins: list[_StageManagerFilterPlugin],
+        filters_by_category: dict[_FilterCategory, list[Callable[[StageManagerItem], bool]]],
         cancel_event: threading.Event | None = None,
     ) -> list[StageManagerItem] | None:
-        """Filter items using Stage Manager category combination rules.
+        """Filter context items using Stage Manager category combination rules.
 
-        Active filters in named categories are combined with OR, filters in the OTHER category are combined with AND,
-        and categories are applied with AND. Matching ancestors are retained to preserve the tree hierarchy.
+        Predicates in named categories are combined with OR, predicates in the OTHER category are combined with AND,
+        and categories are applied with AND. Eligible ancestors are retained to preserve the tree hierarchy.
 
         Args:
-            items: Items to filter.
-            filter_plugins: Filters grouped by their configured category.
+            items: Context items to filter.
+            filters_by_category: Prepared context predicates grouped by category.
             cancel_event: Signal set when this work has been superseded.
 
         Returns:
@@ -143,17 +174,15 @@ class StageManagerUtils:
         """
         if cancel_event and cancel_event.is_set():
             return None
-        active_filters = [filter_obj for filter_obj in filter_plugins if filter_obj.filter_active]
-        if not active_filters:
+        if not filters_by_category:
             return items
 
-        filters_by_category = {category: [] for category in _FilterCategory}
-        for filter_obj in active_filters:
+        candidates = {}
+        for item in items:
             if cancel_event and cancel_event.is_set():
                 return None
-            filters_by_category[filter_obj.filter_category].append(filter_obj.build_filter_predicate())
+            candidates.setdefault(item, item)
 
-        candidates = set(items)
         for category in _FilterCategory:
             if cancel_event and cancel_event.is_set():
                 return None
@@ -162,9 +191,9 @@ class StageManagerUtils:
                 continue
 
             if category.is_or:
-                category_candidates = set()
+                category_candidates = {}
                 for predicate in predicates:
-                    result = _filter_result_closed(candidates, predicate, cancel_event=cancel_event)
+                    result = _filter_result_closed(candidates, predicate, cancel_event)
                     if result is None:
                         return None
                     category_candidates.update(result)
@@ -172,21 +201,20 @@ class StageManagerUtils:
                 continue
 
             for predicate in predicates:
-                filtered_candidates = _filter_result_closed(
-                    candidates,
-                    predicate,
-                    ancestor_universe=candidates,
-                    cancel_event=cancel_event,
-                )
+                filtered_candidates = _filter_result_closed(candidates, predicate, cancel_event)
                 if filtered_candidates is None:
                     return None
                 candidates = filtered_candidates
                 if not candidates:
                     break
 
-        if cancel_event and cancel_event.is_set():
-            return None
-        return [item for item in items if item in candidates]
+        filtered_items = []
+        for item in items:
+            if cancel_event and cancel_event.is_set():
+                return None
+            if item in candidates:
+                filtered_items.append(item)
+        return None if cancel_event and cancel_event.is_set() else filtered_items
 
     @classmethod
     async def filter_items(
@@ -298,7 +326,7 @@ class StageManagerUtils:
             for item, name in display_names.items():
                 if cancel_event and cancel_event.is_set():
                     return None
-                item.prepare_display_name(name)
+                item.prepare_relative_unique_stage_name(name)
                 worker_yield_budget.checkpoint()
             return collect_items(worker_yield_budget)
 

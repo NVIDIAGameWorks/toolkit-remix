@@ -238,8 +238,8 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
             StageManagerItem("/KeyLight", data=_make_prim("/KeyLight", "SphereLight")),
             StageManagerItem("/World/KeyLight", data=_make_prim("/World/KeyLight", "SphereLight")),
         ]
-        items[0].prepare_display_name(("KeyLight", "/"))
-        items[1].prepare_display_name(("KeyLight", "World"))
+        items[0].prepare_relative_unique_stage_name(("KeyLight", "/"))
+        items[1].prepare_relative_unique_stage_name(("KeyLight", "World"))
 
         # Act
         with mock.patch.object(light_groups, "_get_light_type", return_value=LightTypes.SphereLight) as get_light_type:
@@ -249,7 +249,7 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         get_light_type.assert_has_calls([mock.call(item.data) for item in items])
         self.assertEqual(["Sphere Lights"], [item.display_name for item in root_items])
         self.assertEqual(["KeyLight", "KeyLight"], [item.display_name for item in root_items[0].children])
-        self.assertEqual(["/", "World"], [item.display_name_ancestor for item in root_items[0].children])
+        self.assertEqual([1, 1], [item.prefix_depth for item in root_items[0].children])
 
     async def test_build_items_with_unsupported_light_type_skips_candidate(self):
         """Skip a stale light candidate whose live type is no longer groupable."""
@@ -257,8 +257,8 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         model = LightGroupsModel()
         valid_item = StageManagerItem("/KeyLight", data=_make_prim("/KeyLight", "SphereLight"))
         stale_item = StageManagerItem("/StaleLight", data=_make_prim("/StaleLight", "Capsule"))
-        valid_item.prepare_display_name(("KeyLight", None))
-        stale_item.prepare_display_name(("StaleLight", None))
+        valid_item.prepare_relative_unique_stage_name(("KeyLight", None))
+        stale_item.prepare_relative_unique_stage_name(("StaleLight", None))
 
         # Act
         with mock.patch.object(
@@ -311,7 +311,7 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         self.assertEqual(["Cube"], [item.display_name for item in root_items[1].children])
         self.assertEqual(["Cube"], [item.display_name for item in root_items[2].children])
         self.assertIsNot(root_items[1].children[0], root_items[2].children[0])
-        self.assertEqual(["World"], [item.display_name_ancestor for item in root_items[2].children])
+        self.assertEqual(1, root_items[2].children[0].prefix_depth)
 
     async def test_build_items_with_stale_material_candidate_skips_only_stale_item(self):
         """Keep valid material rows when a stale candidate no longer matches."""
@@ -347,9 +347,9 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         items[0].prepare_group_memberships(("/Tags/Car", "/Tags/Red", "/Tags/Red"))
         items[1].prepare_group_memberships(("/Tags/Red",))
         items[2].prepare_group_memberships(("/Tags/Missing",))
-        items[0].prepare_display_name(("Cube", "/"))
-        items[1].prepare_display_name(("Cube", "World"))
-        items[2].prepare_display_name(("Missing", None))
+        items[0].prepare_relative_unique_stage_name(("Cube", "/"))
+        items[1].prepare_relative_unique_stage_name(("Cube", "World"))
+        items[2].prepare_relative_unique_stage_name(("Missing", None))
 
         class _FakeCustomTagsCore:
             """Provide tag definitions without querying tag memberships."""
@@ -386,10 +386,10 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         self.assertEqual(["Car", "Empty", "Red"], [item.display_name for item in root_items])
         self.assertEqual("/Tags/Car", root_items[0].path)
         self.assertEqual(["Cube"], [item.display_name for item in root_items[0].children])
-        self.assertEqual(["/"], [item.display_name_ancestor for item in root_items[0].children])
+        self.assertEqual(1, root_items[0].children[0].prefix_depth)
         self.assertEqual([], root_items[1].children)
         self.assertEqual(["Cube", "Cube"], [item.display_name for item in root_items[2].children])
-        self.assertEqual(["/", "World"], [item.display_name_ancestor for item in root_items[2].children])
+        self.assertEqual([1, 1], [item.prefix_depth for item in root_items[2].children])
         self.assertEqual(0, _FakeCustomTagsCore.get_tag_prims_calls)
         self.assertTrue(_FakeCustomTagsCore.destroyed)
 
@@ -442,7 +442,7 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
         ]
         items_b = [
             StageManagerItem("/Bone", data=_make_prim("/Bone", "SkelRoot")),
-            StageManagerItem("/B/Bone", data=_make_prim("/B/Bone", "SkelRoot")),
+            StageManagerItem("/B/Root", data=_make_prim("/B/Root", "SkelRoot")),
         ]
         barrier = threading.Barrier(2)
         original_get_unique_names = StageManagerUtils.get_unique_names
@@ -464,5 +464,5 @@ class TestUSDGroupedTreeWorkerPreparation(omni.kit.test.AsyncTestCase):
             )
 
         # Assert
-        self.assertEqual({"/", "A"}, {item.display_name_ancestor for item in result_a})
-        self.assertEqual({"/", "B"}, {item.display_name_ancestor for item in result_b})
+        self.assertEqual([1, 1], [item.prefix_depth for item in result_a])
+        self.assertEqual([0, 0], [item.prefix_depth for item in result_b])

@@ -42,7 +42,6 @@ class LightGroupsItem(_VirtualGroupsItem):
         data: Usd.Prim | None,
         tooltip: str = None,
         light_type: _LightTypes | None = None,
-        display_name_ancestor: str | None = None,
     ):
         """
         Create a Light Group Item
@@ -54,7 +53,7 @@ class LightGroupsItem(_VirtualGroupsItem):
             light_type: The type of light to be grouped. Will be used to determine the icon
         """
 
-        super().__init__(display_name, data, tooltip=tooltip, display_name_ancestor=display_name_ancestor)
+        super().__init__(display_name, data, tooltip=tooltip)
 
         self._light_type = light_type
         self.available_icons = _get_prim_type_icons()
@@ -94,7 +93,6 @@ class LightGroupsModel(_VirtualGroupsModel):
         data: Usd.Prim | None,
         tooltip: str = "",
         light_type: _LightTypes | None = None,
-        display_name_ancestor: str = "",
     ) -> LightGroupsItem:
         """
         Factory method to create a LightGroupsItem instance.
@@ -104,7 +102,6 @@ class LightGroupsModel(_VirtualGroupsModel):
             data: The USD prim this item represents, or None for group headers.
             tooltip: The tooltip text to display on hover.
             light_type: The type of light for icon selection.
-            display_name_ancestor: Ancestor path prefix for disambiguation.
 
         Returns:
             A new LightGroupsItem instance.
@@ -113,7 +110,6 @@ class LightGroupsModel(_VirtualGroupsModel):
             display_name,
             data,
             tooltip=tooltip,
-            display_name_ancestor=display_name_ancestor,
             light_type=light_type,
         )
 
@@ -150,14 +146,15 @@ class LightGroupsModel(_VirtualGroupsModel):
                 continue
 
             path_str = str(item.data.GetPath())
-            item_name, parent_name = item.prepared_display_name
+            item_name, parent_name = item.relative_unique_stage_name
 
             light_tree_item = self._build_item(
                 item_name,
                 item.data,
                 tooltip=path_str,
-                display_name_ancestor=parent_name,
             )
+            if parent_name:
+                light_tree_item.prefix_depth = 1
             light_tree_item.path = path_str
             light_tree_item.parent = tree_items[light_type]
 

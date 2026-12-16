@@ -24,9 +24,8 @@ from .unit.test_combo_box import TestSectionedComboBox
 from .unit.test_color_gradient_widget import TestColorGradientWidgetLogic
 from .unit.test_gradient import TestGradientUtils
 from .unit.test_grouped_keys_model import TestInMemoryGroupedKeysModel
-from .unit.test_prim_string_field import TestUsdPrimNameFieldStyle
-from .unit.test_opengl_scene_view import TestOpenGLSceneViewRefresher
 from .unit.test_drag_field import TestBoundedNumericDragBase
+from .unit.test_opengl_scene_view import TestOpenGLSceneViewRefresher
 from .unit.test_scrolling_tree_widget import TestScrollingTreeWidget
 from .unit.test_search import TestSearch
 from .unit.test_tree_widget.test_item import TestTreeItemBase
@@ -56,5 +55,4 @@ __all__ = [
     "TestTreeItemBase",
     "TestTreeWidget",
     "TestTreeWidgetModel",
-    "TestUsdPrimNameFieldStyle",
 ]
