@@ -25,8 +25,9 @@ import omni.kit.usd.layers
 import omni.ui as ui
 import omni.usd
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+from omni.flux.utils.common.lights import default_light_attributes
 from omni.flux.utils.widget.background_pattern import create_widget_with_pattern as _create_widget_with_pattern
-from pxr import UsdGeom, UsdLux
+from pxr import UsdGeom
 
 
 class LightType(Enum):
@@ -139,23 +140,7 @@ class LightCreatorWidget:
         else:
             meters_per_unit = 0.01
 
-        geom_base = 5.0 / meters_per_unit
-        geom_base_double = geom_base * 2
-        attributes = {
-            LightType.DISTANT_LIGHT: {UsdLux.Tokens.inputsAngle: 1.0, UsdLux.Tokens.inputsIntensity: 25},
-            LightType.SPHERE_LIGHT: {UsdLux.Tokens.inputsRadius: geom_base, UsdLux.Tokens.inputsIntensity: 100},
-            LightType.RECT_LIGHT: {
-                UsdLux.Tokens.inputsWidth: geom_base_double,
-                UsdLux.Tokens.inputsHeight: geom_base_double,
-                UsdLux.Tokens.inputsIntensity: 400,
-            },
-            LightType.DISK_LIGHT: {UsdLux.Tokens.inputsRadius: geom_base, UsdLux.Tokens.inputsIntensity: 500},
-            LightType.CYLINDER_LIGHT: {
-                UsdLux.Tokens.inputsLength: geom_base_double,
-                UsdLux.Tokens.inputsRadius: geom_base,
-                UsdLux.Tokens.inputsIntensity: 140,
-            },
-        }
+        attributes = default_light_attributes(light_type.value, meters_per_unit)
 
         if self._create_under_path is not None:
             prim_path = omni.usd.get_stage_next_free_path(
@@ -173,7 +158,7 @@ class LightCreatorWidget:
                 "CreatePrim",
                 prim_type=light_type.value,
                 prim_path=prim_path,
-                attributes=attributes[light_type],
+                attributes=attributes,
                 context_name=self._context_name,
                 select_new_prim=False,
             )

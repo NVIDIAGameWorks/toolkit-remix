@@ -33,13 +33,14 @@ from omni.flux.utils.common import Event, EventSubscription
 from omni.flux.utils.common.path_utils import get_local_path
 
 from . import persistence
+from .actions import can_retry_job, can_stop_job, require_unique_graph_ids
 from .constants import QUEUE_SCHEMA_VERSION
 from .enums import (
     ApplyDisposition,
     ApplyOperation,
     JobState,
 )
-from .errors import JobError, QueueSubmissionError
+from .errors import GraphOrderConflictError, JobError, JobNotFoundError, QueueSubmissionError
 from .job import Job, JobGraph, JobInputPort, JobInputs, JobOutputPort, JobOutputs, JobProgress
 from .models import (
     QueueControlEdgeSnapshot,
@@ -99,6 +100,7 @@ class QueueInterface:
         self._external_conditions_changed_event = Event(copy=True)
         self._cancel_requested_event = Event(copy=True)
         self._cancel_requested: set[uuid.UUID] = set()
+        self._cancel_lock = threading.Lock()
         self._schedule_conditions_lock = threading.Lock()
         self._schedule_conditions_revision = 0
         self._accepting_submissions = True
@@ -433,7 +435,7 @@ class QueueInterface:
         with self.connection() as connection:
             row = connection.execute("SELECT job_type, job_data FROM jobs WHERE job_id = ?", (str(job_id),)).fetchone()
         if row is None:
-            raise KeyError(f"Unknown job {job_id}")
+            raise JobNotFoundError(f"Unknown job {job_id}")
         return self.__deserialize_job(row)
 
     @staticmethod
@@ -505,7 +507,9 @@ class QueueInterface:
         """
         with self.connection() as connection:
             row = connection.execute("SELECT job_type, outputs FROM jobs WHERE job_id = ?", (str(job_id),)).fetchone()
-        if row is None or row["outputs"] is None:
+        if row is None:
+            raise JobNotFoundError(f"Unknown job {job_id}")
+        if row["outputs"] is None:
             raise KeyError(f"Job {job_id} has no outputs")
         _input_ports, output_ports = _job_ports(row["job_type"])
         return _decode_outputs(row["outputs"], output_ports)
@@ -600,7 +604,7 @@ class QueueInterface:
         finally:
             snapshots.close()
         if snapshot is None:
-            raise KeyError(f"Unknown job {job_id}")
+            raise JobNotFoundError(f"Unknown job {job_id}")
         return snapshot
 
     def iter_snapshot(self) -> Iterator[QueueJobSnapshot]:
@@ -853,7 +857,7 @@ class QueueInterface:
         payload = serialize({port.name: outputs[port] for port in outputs})
         state = JobState.SKIPPED if outputs.skip_reason is not None else JobState.DONE
         disposition = ApplyDisposition.NOT_APPLICABLE if job.apply_binding is None else ApplyDisposition.PENDING
-        with self.connection() as connection:
+        with self._cancel_lock, self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 """
@@ -870,8 +874,9 @@ class QueueInterface:
                     (disposition.value, ApplyOperation.IDLE.value, str(job_id)),
                 )
             connection.commit()
+            if cursor.rowcount:
+                self._cancel_requested.discard(job_id)
         if cursor.rowcount:
-            self._cancel_requested.discard(job_id)
             self._notify_execution_changed(job_id)
             return True
         return False
@@ -895,7 +900,7 @@ class QueueInterface:
             raise TypeError("error must be a JobError")
         if type(reason) is not str or not reason.strip():
             raise ValueError("reason must be a non-empty string")
-        with self.connection() as connection:
+        with self._cancel_lock, self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             cursor = connection.execute(
                 """
@@ -919,22 +924,29 @@ class QueueInterface:
             )
             skipped = self._skip_descendants(connection, job_id) if cursor.rowcount else []
             connection.commit()
+            if cursor.rowcount:
+                self._cancel_requested.discard(job_id)
         if cursor.rowcount:
-            self._cancel_requested.discard(job_id)
             self._notify_execution_changed(job_id)
             for skipped_id in skipped:
                 self._notify_execution_changed(skipped_id)
             return True
         return False
 
-    def retry_job(self, job_id: uuid.UUID) -> bool:
+    def retry_job(self, job_id: uuid.UUID, *, only_interrupted: bool = False) -> bool:
         """Queue the same failed job and restore its unblocked skipped descendants.
 
         Args:
             job_id: Failed job identifier.
+            only_interrupted: Require a Stop or timeout diagnostic and a loadable job for the user Retry action.
 
         Returns:
-            Whether the failed job returned to the queue. Unknown or non-failed jobs return False.
+            Whether the job returned to the queue. Ineligible jobs return False.
+
+        Raises:
+            JobNotFoundError: If the job is absent in interrupted-only mode.
+            TypeError: If an eligible saved job has an unavailable type in interrupted-only mode.
+            ValueError: If an eligible saved job cannot be decoded in interrupted-only mode.
         """
         reset_sql = """
             UPDATE jobs SET state = ?, state_reason = NULL, started_at = NULL, completed_at = NULL,
@@ -953,6 +965,19 @@ class QueueInterface:
         )
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if only_interrupted:
+                row = connection.execute(
+                    """
+                    SELECT state, job_type, job_data, error_type, error_message, error_traceback
+                    FROM jobs WHERE job_id = ?
+                    """,
+                    (str(job_id),),
+                ).fetchone()
+                if row is None:
+                    raise JobNotFoundError(f"Unknown job {job_id}")
+                if not can_retry_job(JobState(row["state"]), _row_error(row, "error")):
+                    return False
+                self.__deserialize_job(row)
             # An explicit skip that copies the full generated reason, including the failure text, is also restored.
             # Persist the skip origin if that difference matters.
             descendants = connection.execute(
@@ -1213,8 +1238,6 @@ class QueueInterface:
                             ),
                         )
                         if cursor.rowcount:
-                            # A new attempt starts here. A Stop that no execution accepted must not block it.
-                            self._cancel_requested.discard(job_id)
                             claimed.append(job_id)
                             active_counts[job_type] = active_counts.get(job_type, 0) + 1
                     connection.commit()
@@ -1317,7 +1340,7 @@ class QueueInterface:
         )
 
     def delete_graphs(self, graph_ids: Sequence[uuid.UUID], snapshot: UsageSnapshot) -> tuple[pathlib.Path, ...]:
-        """Delete selected idle graphs in one transaction, then remove staged directories.
+        """Delete selected idle graphs, then remove their detached directories.
 
         Args:
             graph_ids: Unique graph identifiers.
@@ -1332,12 +1355,31 @@ class QueueInterface:
             OSError: If queue-owned directories cannot be staged or restored safely.
             ValueError: If no graph is provided or identifiers repeat.
         """
+        detached, retained = self.detach_graphs(graph_ids, snapshot)
+        return retained + self.remove_detached_directories(detached)
+
+    def detach_graphs(
+        self, graph_ids: Sequence[uuid.UUID], snapshot: UsageSnapshot
+    ) -> tuple[tuple[pathlib.Path, ...], tuple[pathlib.Path, ...]]:
+        """Delete selected idle graphs in one transaction and move their unused directories out of use.
+
+        Call this on the thread that edits stages, with a current snapshot. Pass the detached paths to
+        ``remove_detached_directories``, which can run on a worker thread.
+
+        Args:
+            graph_ids: Unique graph identifiers.
+            snapshot: Paths in use and project folders with inspected dependencies.
+
+        Returns:
+            Detached directories to remove, and output folders that stay in place because they could not move.
+
+        Raises:
+            KeyError: If a graph is absent.
+            RuntimeError: If execution or Apply work is active.
+            OSError: If queue-owned directories cannot be staged or restored safely.
+            ValueError: If no graph is provided or identifiers repeat.
+        """
         selected_graph_ids = self._require_unique_graph_ids(graph_ids)
-        active_operations = (
-            ApplyOperation.APPLYING.value,
-            ApplyOperation.REAPPLYING.value,
-            ApplyOperation.REVERTING.value,
-        )
         staged_graphs: list[tuple[pathlib.Path, list[tuple[pathlib.Path, pathlib.Path]]]] = []
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1353,7 +1395,9 @@ class QueueInterface:
                     *(str(graph_id) for graph_id in selected_graph_ids),
                     JobState.SCHEDULED.value,
                     JobState.IN_PROGRESS.value,
-                    *active_operations,
+                    ApplyOperation.APPLYING.value,
+                    ApplyOperation.REAPPLYING.value,
+                    ApplyOperation.REVERTING.value,
                 ),
             ).fetchone()
             if active is not None:
@@ -1402,19 +1446,51 @@ class QueueInterface:
                             restoration_errors.append(error)
                     if restoration_errors:
                         raise restoration_errors[0]
+        detached = [staging_directory for staging_directory, _staged in staged_graphs]
+        retained: list[pathlib.Path] = []
+        # Folders that contain a kept folder. Removal of one of them would delete the kept folder.
+        kept_ancestors: set[pathlib.Path] = set()
+        # Move nested folders first, so that a parent move does not hide them.
+        for directory in sorted(owned_directories, key=lambda path: len(path.parts), reverse=True):
+            if directory not in kept_ancestors:
+                try:
+                    if directory.is_dir() and not directory.is_symlink() and not directory.is_junction():
+                        inactive = directory.with_name(f".{directory.name}.deleted-{uuid.uuid4().hex}")
+                        # ponytail: a crash before removal leaves this hidden folder. Track detached folders if needed.
+                        directory.replace(inactive)
+                        detached.append(inactive)
+                        continue
+                    # The path is no longer a plain folder. Keep what is there now at its own path.
+                    if not os.path.lexists(directory):
+                        continue
+                except OSError as error:
+                    carb.log_warn(f"Could not remove unused job output directory {directory}: {error}")
+            retained.append(directory)
+            kept_ancestors.update(directory.parents)
         self._notify_mutation()
-        retained_paths = [
-            retained_path
-            for staging_directory, _staged in staged_graphs
-            if (retained_path := self._remove_staged_graph_directory(staging_directory)) is not None
-        ]
-        for directory in owned_directories:
+        return tuple(detached), tuple(retained)
+
+    def remove_detached_directories(self, directories: Sequence[pathlib.Path]) -> tuple[pathlib.Path, ...]:
+        """Remove directories that ``detach_graphs`` returned.
+
+        Args:
+            directories: Detached directories.
+
+        Returns:
+            Paths whose removal failed.
+        """
+        retained: list[pathlib.Path] = []
+        for directory in directories:
             try:
                 shutil.rmtree(directory)
+            except FileNotFoundError:
+                continue
             except OSError as error:
-                carb.log_warn(f"Could not remove unused job output directory {directory}: {error}")
-                retained_paths.append(directory)
-        return tuple(retained_paths)
+                carb.log_warn(f"Could not remove deleted job directory {directory}: {error}")
+                retained.append(directory)
+        with contextlib.suppress(OSError):
+            (pathlib.Path(self.db_path).parent / "jobs" / ".trash").rmdir()
+        return tuple(retained)
 
     @staticmethod
     def _require_unique_graph_ids(graph_ids: Sequence[uuid.UUID]) -> tuple[uuid.UUID, ...]:
@@ -1429,11 +1505,9 @@ class QueueInterface:
         Raises:
             ValueError: If no graph is provided or identifiers repeat.
         """
-        selected_graph_ids = tuple(graph_ids)
+        selected_graph_ids = require_unique_graph_ids(graph_ids)
         if not selected_graph_ids:
             raise ValueError("At least one graph is required")
-        if len(set(selected_graph_ids)) != len(selected_graph_ids):
-            raise ValueError("Graph identifiers must be unique")
         return selected_graph_ids
 
     def _get_graph_job_ids(self, connection: sqlite3.Connection, graph_id: uuid.UUID) -> tuple[uuid.UUID, ...]:
@@ -1643,16 +1717,18 @@ class QueueInterface:
             graph_ids: Graph identifiers in desired order.
 
         Raises:
-            ValueError: If identifiers are duplicated, missing, or foreign.
+            KeyError: If an identifier is unknown.
+            GraphOrderConflictError: If an existing graph is missing.
+            ValueError: If identifiers are duplicated.
         """
-        if len(graph_ids) != len(set(graph_ids)):
-            raise ValueError("Graph positions cannot contain duplicate identifiers")
+        graph_ids = require_unique_graph_ids(graph_ids)
         with self.connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = {uuid.UUID(row[0]) for row in connection.execute("SELECT graph_id FROM job_graphs")}
-            if set(graph_ids) != existing:
-                connection.rollback()
-                raise ValueError("Graph positions must include every graph exactly once")
+            if unknown := next((graph_id for graph_id in graph_ids if graph_id not in existing), None):
+                raise KeyError(f"Unknown graph {unknown}")
+            if len(graph_ids) != len(existing):
+                raise GraphOrderConflictError("Include every graph exactly once.")
             for temporary, graph_id in enumerate(graph_ids, start=len(graph_ids)):
                 connection.execute("UPDATE job_graphs SET position = ? WHERE graph_id = ?", (temporary, str(graph_id)))
             for position, graph_id in enumerate(graph_ids):
@@ -1675,7 +1751,7 @@ class QueueInterface:
         with self.connection() as connection:
             row = connection.execute("SELECT apply_receipt FROM jobs WHERE job_id = ?", (str(job_id),)).fetchone()
         if row is None:
-            raise KeyError(f"Unknown job {job_id}")
+            raise JobNotFoundError(f"Unknown job {job_id}")
         return None if row["apply_receipt"] is None else deserialize(row["apply_receipt"])
 
     def start_apply_operation(
@@ -1951,23 +2027,33 @@ class QueueInterface:
             connection.commit()
         self._notify_mutation()
 
-    def cancel_job(self, job_id: uuid.UUID) -> None:
+    def cancel_job(self, job_id: uuid.UUID) -> bool:
         """Ask the scheduler that runs a job to stop it, once.
 
         The scheduler cancels the execution task. The job may then wait for external cleanup, for example until a
         server confirms that its work stopped. The executor then persists the job as failed with a
         ``CancelledError`` diagnostic, and a later ``retry_job`` can queue it again. Later requests for the same job
-        are ignored until it completes or fails, so a repeated request cannot interrupt that cleanup. Jobs that are
-        not running in this process are ignored.
+        are ignored until it completes or fails, so a repeated request cannot interrupt that cleanup.
 
         Args:
             job_id: Running job identifier.
+
+        Returns:
+            Whether a new stop request was accepted for a running job.
+
+        Raises:
+            JobNotFoundError: If the job is absent.
         """
-        if job_id in self._cancel_requested:
-            return
-        self._cancel_requested.add(job_id)
+        with self._cancel_lock, self.connection() as connection:
+            row = connection.execute("SELECT state FROM jobs WHERE job_id = ?", (str(job_id),)).fetchone()
+            if row is None:
+                raise JobNotFoundError(f"Unknown job {job_id}")
+            if not can_stop_job(JobState(row["state"]), job_id in self._cancel_requested):
+                return False
+            self._cancel_requested.add(job_id)
         self._cancel_requested_event(job_id)
-        self._job_changed_event(job_id)
+        self._notify_job_changed(job_id)
+        return True
 
     def is_cancel_requested(self, job_id: uuid.UUID) -> bool:
         """Return whether a stop request waits for a running job to settle.

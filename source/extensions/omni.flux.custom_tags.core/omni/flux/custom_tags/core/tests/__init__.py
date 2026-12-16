@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+from .unit.test_commands import TestEditCustomTagsCommand
 from .unit.test_core import TestCustomTagsCore
 
-__all__ = ["TestCustomTagsCore"]
+__all__ = ["TestCustomTagsCore", "TestEditCustomTagsCommand"]

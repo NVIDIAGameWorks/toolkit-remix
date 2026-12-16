@@ -59,6 +59,41 @@ ComfyUICore
 - `ComfyUIAssetApplyHandler` adds or replaces model references through `Setup` and replaces textures in one undo group.
 - Constant-only asset graphs use the terminal asset Apply handler for metadata. They do not mutate the stage.
 
+### Request-Owned Workflows
+
+`list_workflows()` reads fresh server workflows with active preset defaults and a reason when the queue cannot run one.
+The panel and requests use the same workflow loader and graph builder.
+
+`prepare_submission(prim_paths, workflow=workflow)` uses explicit targets and a request-owned workflow.
+It copies the workflow before it resolves inputs. The panel keeps its workflow, resolver instances, inputs, and preset.
+`submit_prepared_submission` adds all valid graphs in one queue transaction.
+`queue_workflow(name, prim_paths, inputs, source_type=None)` loads the workflow, validates its inputs, and adds jobs to the queue.
+Use port IDs or unique input names as keys and `(resolver_label, parameters)` pairs as values.
+For example, `{"1.inputs.model": ("Selected Mesh", {"reference_selection": "ALL"})}` uses all
+references of a selected mesh. Use enum member names.
+For a Constant file, supply its absolute path to authorize the upload. An inherited file value can use a file
+that another input in the same run authorizes for the same upload type.
+Omit an input to keep its preset. If you use the same resolver label, you keep preset values for parameters you omit.
+A different resolver uses its default parameters.
+
+`get_input_options(workflow)` returns `ResolverOption` records by port ID in catalog order. Each `resolver_type` has
+a `description`. The `requires` field gives the accepted resolver labels for other inputs by port ID.
+The `unavailable_reason` field explains why the workflow cannot use an option.
+
+The request does not change the panel connection or catalog. After the queue accepts a request, jobs of the same
+context that are saved for the request's verified server can start, also jobs from before a restart.
+A refused request grants nothing. A disconnect clears the permission.
+`ComfyUIBusyError` refuses an overlap or a change to the connection, project, or edit layer before enqueue.
+Supply `prim_paths` when the inputs need a selection. Stage-wide inputs ignore the selection.
+`ComfyUISubmission.skipped_prims` reports excluded selections in request order or excluded stage candidates.
+The shared queue controls execution and Apply. The request itself does not write to the stage.
+
+`lightspeed.trex.service.core` exposes this API at `/stagecraft/comfyui/workflows` and `/stagecraft/comfyui/workflows/run`.
+Its MCP tools are `remix_comfyui_list_workflows` and `remix_comfyui_run_workflow`.
+The run response returns all `job_ids` in the queue's committed order and the subset `apply_job_ids` with an Apply binding.
+Follow generation through the first ComfyUI job with `remix_get_job`. Stop that job with `remix_stop_job`.
+Use `apply_job_ids` with `remix_apply_job`. The job tools also support decline, retry, reorder, and deletion.
+
 ### Input Contract
 
 - `texture_file_path` and `mesh_file_path` inputs use their semantic getters. Selected Texture and Selected Mesh are
@@ -78,8 +113,9 @@ ComfyUICore
 - A workflow can also have multiple texture outputs.
 - The output node ID is the stable processing key. Texture Type remains editable and does not define identity.
 - Every tagged file output produces exactly one final file.
-- Mesh inputs select a Constant file, Selected Mesh, or All Meshes. Texture inputs must use the same scope as the
-  mesh input: Constant, Selected Texture, or All Textures.
+- Mesh inputs offer Selected Mesh, All Meshes, and Constant. Replace does not accept a Constant mesh input.
+- When a mesh input is present, Selected Texture requires Selected Mesh, All Textures requires All Meshes, and
+  Constant texture requires Constant mesh.
 - A workflow with only Constant inputs creates one job that is processed but not applied. A workflow without a mesh
   input seeds its owners from the selection, or from every stage mesh when an input is All Textures.
 - Reference Selection is a mesh input setting, not an output setting. **All** uses every reference of the mesh.

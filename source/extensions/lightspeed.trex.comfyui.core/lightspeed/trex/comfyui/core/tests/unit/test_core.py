@@ -19,21 +19,26 @@ import asyncio
 import pathlib
 import tempfile
 import threading
+from functools import partial
 from unittest import mock
 
-from ... import extension
-from ... import core as core_module
-from ... import settings
 from lightspeed.trex.asset_pipeline.core.jobs import TextureOptimizationJob
-from lightspeed.trex.asset_pipeline.core.jobs.models import ReferenceTarget, TextureOptimizationRequest
 from lightspeed.trex.asset_pipeline.core.jobs.apply_handler import SaveTextureMetadataHandler
-from ...apply_handler import ComfyUITextureApplyHandler
-from ...connection import get_connected_endpoint, set_connected_endpoint
-from ...core import (
+from lightspeed.trex.asset_pipeline.core.jobs.models import ReferenceTarget, TextureOptimizationRequest
+from lightspeed.trex.comfyui.core import connection, extension, settings
+from lightspeed.trex.comfyui.core import core as core_module
+from lightspeed.trex.comfyui.core.api import ComfyUIAPI
+from lightspeed.trex.comfyui.core.apply_handler import ComfyUITextureApplyHandler
+from lightspeed.trex.comfyui.core.connection import get_connected_endpoint, set_connected_endpoint
+from lightspeed.trex.comfyui.core.constants import COMFYUI_WORKFLOWS_ROUTE
+from lightspeed.trex.comfyui.core.core import (
+    ComfyUIBusyError,
     ComfyUICore,
+    ComfyUICoreDestroyedError,
     ComfyUISubmission,
+    ComfyUIWorkflowError,
 )
-from ...enums import (
+from lightspeed.trex.comfyui.core.enums import (
     WORKFLOW_TYPES_BY_CATEGORY,
     ComfyUIEventType,
     ComfyUIOperation,
@@ -46,9 +51,9 @@ from ...enums import (
     WorkflowSourceType,
     WorkflowType,
 )
-from ...events import publish_comfyui_event, subscribe_comfyui_event
-from ...job import ComfyUIJob
-from ...models import (
+from lightspeed.trex.comfyui.core.events import publish_comfyui_event, subscribe_comfyui_event
+from lightspeed.trex.comfyui.core.job import ComfyUIJob
+from lightspeed.trex.comfyui.core.models import (
     ComfyUIInputBinding,
     ComfyUIWorkflowRequest,
     Workflow,
@@ -57,23 +62,26 @@ from ...models import (
     WorkflowTypeCategory,
     WorkflowTypeOption,
 )
-from ...resolvers import (
+from lightspeed.trex.comfyui.core.resolvers import (
+    AllStageMeshesResolver,
     AllStageTexturesResolver,
     ConstantResolver,
     ResolverConfigurationError,
     ResolverValueError,
+    SelectedMeshResolver,
     SelectedPrimPathResolver,
     SelectedTextureResolver,
-    AllStageMeshesResolver,
-    SelectedMeshResolver,
     StageExpandingResolver,
     ValueResolver,
+    get_resolver_factory,
 )
-from ...tests.unit.fixtures import get_test_workflow_pair
+from lightspeed.trex.comfyui.core.tests.unit.fixtures import get_test_workflow_pair
+from omni.flux.asset_importer.core.data_models import TextureTypes
 from omni.flux.job_queue.core.enums import JobState
 from omni.flux.job_queue.core.errors import QueueSubmissionError
 from omni.flux.job_queue.core.interface import QueueInterface
 from omni.flux.job_queue.core.job import JobGraph, JobOutputs
+from omni.flux.job_queue.core.models import QueueJob
 from omni.kit.test import AsyncTestCase
 from pxr import Sdf, Usd, UsdGeom, UsdShade
 
@@ -193,7 +201,7 @@ def _build_texture_graphs(
         One graph per accepted material.
     """
     return core._create_job_graphs_for_candidates(
-        [(material, material.GetPrim(), owner_paths, (), {}) for material, owner_paths in candidates],
+        [core_module._GraphCandidate(material, material.GetPrim(), paths) for material, paths in candidates],
         core._workflow,
         None,
         project_path,
@@ -287,6 +295,22 @@ def _workflow_input(
     )
 
 
+def _scale_workflow_pair(scale: float = 2.0) -> tuple[dict, dict]:
+    """Return workflow exports with a scalar input and no file input."""
+    api, full = get_test_workflow_pair()
+    del api["177"]
+    api["10"]["inputs"] = {"scale_by": 0.5}
+    api["10"]["_meta"]["rtx-remix"]["inputs"] = {"scale_by": {"name": "Scale", "type": "float"}}
+    preset = full["extra"]["rtx-remix"]["presets"]["Strong"]
+    preset["inputs"] = {"10.scale_by": {"value": scale}}
+    return api, full
+
+
+def _accept_graphs(queue: QueueInterface, graphs: tuple[JobGraph, ...]) -> list[QueueJob]:
+    """Return the handles that a queue commit gives to its caller."""
+    return [QueueJob(queue, graph.graph_id, job.job_id) for graph in graphs for job in graph.iter_jobs()]
+
+
 class _MissingTextureResolver(ValueResolver[str]):
     """Report a user-facing missing texture without reading USD."""
 
@@ -346,6 +370,20 @@ class TestComfyUICore(AsyncTestCase):
         extension._shutting_down = self._saved_shutting_down
         extension._started = self._saved_started
         set_connected_endpoint("texturecraft", None)
+
+    def _serve_workflows(self, exports: dict[tuple[WorkflowSourceType, str], tuple[dict, dict]]) -> mock.AsyncMock:
+        """Serve catalog and export payloads without making an HTTP request."""
+        catalog = {}
+        payloads = {COMFYUI_WORKFLOWS_ROUTE: {"workflows": {"api": catalog}}}
+        for (source, name), (api, full) in exports.items():
+            catalog.setdefault(source.value, []).append({"name": name})
+            payloads[f"{COMFYUI_WORKFLOWS_ROUTE}/api/{source.value}/{name}"] = {"data": api}
+            payloads[f"{COMFYUI_WORKFLOWS_ROUTE}/full/{source.value}/{name}"] = {"data": full}
+        transport = mock.AsyncMock(side_effect=lambda _method, endpoint: payloads[endpoint])
+        patch = mock.patch.object(ComfyUIAPI, "_send_request", transport)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return transport
 
     async def test_core_requires_explicit_context_name(self) -> None:
         """A missing context is rejected at construction."""
@@ -433,6 +471,351 @@ class TestComfyUICore(AsyncTestCase):
                 # Assert
                 self.assertEqual(reason, expected_reason)
 
+    async def test_configure_request_inputs_uses_class_defaults_for_different_resolver(self) -> None:
+        """A different resolver does not inherit the preset resolver's parameters."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        workflow_input = _workflow_input(
+            "1.inputs.image",
+            SelectedTextureResolver(texture_type=TextureTypes.NORMAL_DX),
+            native_type=pathlib.Path,
+            remix_type=RemixType.TEXTURE_FILE_PATH,
+        )
+        workflow = Workflow(inputs=[workflow_input])
+
+        # Act
+        core._configure_request_inputs(workflow, {workflow_input.port_id: ("All Textures", {})})
+
+        # Assert
+        self.assertIsInstance(workflow_input.value, AllStageTexturesResolver)
+        self.assertIs(workflow_input.value.texture_type, TextureTypes.DIFFUSE)
+        self.assertIs(workflow_input.value.introducing_layer, IntroducingLayer.CAPTURE)
+
+    async def test_configure_request_inputs_rejects_unknown_parameter_with_accepted_names(self) -> None:
+        """An unknown parameter points to the parameters that the resolver accepts."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        workflow = Workflow(
+            inputs=[
+                _workflow_input(
+                    "1.inputs.image",
+                    AllStageTexturesResolver(),
+                    native_type=pathlib.Path,
+                    remix_type=RemixType.TEXTURE_FILE_PATH,
+                )
+            ]
+        )
+
+        # Act / Assert
+        with self.assertRaisesRegex(ValueError, r"unknown.*texture_type.*introducing_layer"):
+            core._configure_request_inputs(workflow, {"image": ("All Textures", {"unknown": "DIFFUSE"})})
+
+    async def test_configure_request_inputs_rejects_invalid_enum_choices_with_accepted_names(self) -> None:
+        """A display value or a member outside the choices reports accepted enum names."""
+        for choice in ("Albedo", "OTHER"):
+            with self.subTest(choice=choice):
+                # Arrange
+                core = ComfyUICore("texturecraft")
+                workflow = Workflow(
+                    inputs=[
+                        _workflow_input(
+                            "1.inputs.image",
+                            SelectedTextureResolver(),
+                            native_type=pathlib.Path,
+                            remix_type=RemixType.TEXTURE_FILE_PATH,
+                        )
+                    ]
+                )
+
+                # Act / Assert
+                with self.assertRaisesRegex(ValueError, r"texture_type.*DIFFUSE.*NORMAL_DX"):
+                    core._configure_request_inputs(workflow, {"image": ("Selected Texture", {"texture_type": choice})})
+
+    async def test_configure_request_inputs_normalizes_constant_value(self) -> None:
+        """The Constant value parameter converts a file path string to a native path."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        path = pathlib.Path(__file__).resolve()
+        workflow_input = _workflow_input(
+            "1.inputs.image",
+            SelectedTextureResolver(),
+            native_type=pathlib.Path,
+            remix_type=RemixType.TEXTURE_FILE_PATH,
+        )
+        workflow = Workflow(inputs=[workflow_input])
+
+        # Act
+        core._configure_request_inputs(workflow, {"image": ("Constant", {"value": str(path)})})
+
+        # Assert
+        self.assertIsInstance(workflow_input.value, ConstantResolver)
+        self.assertEqual(workflow_input.value.value, path)
+
+    async def test_configure_request_inputs_rejects_wrong_constant_type_with_parameter_name(self) -> None:
+        """A Constant parameter type error identifies the input and parameter."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        for invalid in ("0.75", None):
+            with self.subTest(value=invalid):
+                workflow = Workflow(
+                    inputs=[_workflow_input("1.inputs.strength", ConstantResolver(0.5), native_type=float)]
+                )
+
+                # Act / Assert
+                with self.assertRaisesRegex(ValueError, r"strength.*value.*float"):
+                    core._configure_request_inputs(workflow, {"strength": ("Constant", {"value": invalid})})
+
+    async def test_queue_workflow_ambiguous_source_adds_no_graphs(self) -> None:
+        """Run requires a source if the name identifies two exports."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        transport = self._serve_workflows(
+            {
+                (WorkflowSourceType.RTX_REMIX, "scale"): _scale_workflow_pair(4.0),
+                (WorkflowSourceType.USER, "scale"): _scale_workflow_pair(),
+            }
+        )
+        with (
+            mock.patch.object(core_module, "get_context", return_value=_make_context()),
+            mock.patch.object(core_module, "get_job_queue") as get_queue,
+        ):
+            # Act
+            with self.assertRaisesRegex(ValueError, "exists in both sources. Set source_type"):
+                await core.queue_workflow("scale", [], {})
+
+        # Assert
+        transport.assert_awaited_once_with("GET", COMFYUI_WORKFLOWS_ROUTE)
+        get_queue.assert_not_called()
+
+    async def test_queue_workflow_explicit_source_preserves_omitted_scale_value_in_prompt(self) -> None:
+        """The chosen export supplies the value if an override omits its Constant parameter."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        self._serve_workflows(
+            {
+                (WorkflowSourceType.RTX_REMIX, "scale"): _scale_workflow_pair(4.0),
+                (WorkflowSourceType.USER, "scale"): _scale_workflow_pair(),
+            }
+        )
+        queue = mock.Mock(spec=QueueInterface)
+        queue.submit_graphs.side_effect = partial(_accept_graphs, queue)
+        with (
+            mock.patch.object(core_module, "get_context", return_value=_make_context()),
+            mock.patch.object(core_module, "get_job_queue", return_value=queue),
+        ):
+            # Act
+            submission = await core.queue_workflow(
+                "scale", [], {"Scale": ("Constant", {})}, source_type=WorkflowSourceType.USER
+            )
+
+        # Assert
+        queue.submit_graphs.assert_called_once_with(submission.graphs)
+        (graph,) = submission.graphs
+        request = _get_workflow_request(graph, graph.jobs[0])
+        self.assertEqual(request.workflow.source_type, WorkflowSourceType.USER)
+        self.assertEqual(request.prompt["10"]["inputs"]["scale_by"], 2.0)
+        self.assertIs(type(request.prompt["10"]["inputs"]["scale_by"]), float)
+
+    async def test_queue_workflow_requires_explicit_or_independently_authorized_file(self) -> None:
+        """A preset file is usable only if the request authorizes it or a stage input resolves it."""
+        for mode in ("omitted", "explicit", "stage_binding"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                # Arrange
+                core = ComfyUICore("texturecraft")
+                self.addCleanup(core.destroy)
+                texture = pathlib.Path(directory) / "fixture.png"
+                texture.write_bytes(b"fixture")
+                api, full = get_test_workflow_pair()
+                preset = full["extra"]["rtx-remix"]["presets"]["Strong"]["inputs"]
+                preset["177.image"] = {"value": texture.as_posix()}
+                if mode == "stage_binding":
+                    api["178"] = dict(api["177"])
+                inputs = {}
+                if mode == "explicit":
+                    inputs["177.inputs.image"] = ("Constant", {"value": str(texture)})
+                paths = ["/World/Material"] if mode == "stage_binding" else []
+                material = _make_material("/World/Material")
+                candidate = core_module._MaterialCandidate(material, origins=dict.fromkeys(paths))
+                queue = mock.Mock(spec=QueueInterface)
+                queue.submit_graphs.side_effect = partial(_accept_graphs, queue)
+                self._serve_workflows({(WorkflowSourceType.USER, "material"): (api, full)})
+                with (
+                    mock.patch.object(core_module, "get_context", return_value=_make_context()),
+                    mock.patch.object(core_module, "get_job_queue", return_value=queue),
+                    mock.patch.object(core, "_get_material_candidates", return_value=[candidate]),
+                    mock.patch.object(core, "_capture_texture_targets", return_value=()),
+                    mock.patch.object(SelectedTextureResolver, "__call__", return_value=texture),
+                    mock.patch.object(connection, "get_job_queue", return_value=queue),
+                ):
+                    # Act
+                    if mode == "omitted":
+                        with self.assertRaisesRegex(ValueError, r"177\.inputs\.image.*explicit Constant value"):
+                            await core.queue_workflow("material", paths, inputs)
+                    else:
+                        submission = await core.queue_workflow("material", paths, inputs)
+                    # Clear this test's scheduler permission before the next case.
+                    await core.shutdown()
+
+                # Assert
+                if mode == "omitted":
+                    queue.submit_graphs.assert_not_called()
+                else:
+                    (graph,) = submission.graphs
+                    request = _get_workflow_request(graph, graph.jobs[0])
+                    expected_ports = ["177.inputs.image"]
+                    if mode == "stage_binding":
+                        expected_ports.append("178.inputs.image")
+                    self.assertEqual(
+                        [(binding.port_id, binding.source) for binding in request.input_bindings],
+                        [(port, texture.as_posix()) for port in expected_ports],
+                    )
+
+    async def test_queue_workflow_checks_target_after_discovery_and_before_enqueue(self) -> None:
+        """Stage, edit-layer, and connection changes prevent a commit at both boundaries."""
+        cases = (("stage", "project"), ("layer", "edit layer"), ("disconnect", "connection"))
+        for boundary in ("discovery", "commit"):
+            for change, expected in cases:
+                with self.subTest(boundary=boundary, change=change):
+                    await self._assert_changed_target_refuses_enqueue(boundary, change, expected)
+
+    async def _assert_changed_target_refuses_enqueue(self, boundary: str, change: str, expected: str) -> None:
+        """Check a target change during a catalog request or before the commit worker starts."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        self.addCleanup(core.destroy)
+        context = _make_context()
+        transport = self._serve_workflows({(WorkflowSourceType.USER, "scale"): _scale_workflow_pair()})
+        respond = transport.side_effect
+
+        async def change_target() -> None:
+            """Change the identity without changing the endpoint URL or layer identifiers."""
+            if change == "stage":
+                context.get_stage.return_value = _make_context().get_stage.return_value
+            elif change == "layer":
+                target = context.get_stage.return_value.GetEditTarget.return_value
+                target.GetLayer.return_value = mock.MagicMock(identifier=target.GetLayer.return_value.identifier)
+            else:
+                await core.shutdown()
+
+        async def send_request(method: str, endpoint: str) -> dict:
+            """Change the target during the catalog request if this case checks discovery."""
+            if boundary == "discovery" and endpoint == COMFYUI_WORKFLOWS_ROUTE:
+                await change_target()
+            return respond(method, endpoint)
+
+        async def enqueue(worker):
+            """Change the target after the commit leaves the main thread."""
+            await change_target()
+            return worker()
+
+        transport.side_effect = send_request
+        with (
+            mock.patch.object(core_module, "get_context", return_value=context),
+            mock.patch.object(core_module, "get_job_queue") as get_queue,
+            mock.patch.object(core_module, "run_in_worker_thread", side_effect=enqueue) as commit,
+        ):
+            # Act
+            with self.assertRaisesRegex(ComfyUIBusyError, expected):
+                await core.queue_workflow("scale", [], {})
+
+        # Assert
+        get_queue.return_value.submit_graphs.assert_not_called()
+        if boundary == "commit":
+            commit.assert_awaited_once()
+        else:
+            transport.assert_awaited_once_with("GET", COMFYUI_WORKFLOWS_ROUTE)
+
+    async def test_queue_workflow_grants_its_server_only_after_the_queue_accepts_it(self) -> None:
+        """Run leaves the panel disconnected, and only an accepted Run releases waiting jobs for its server."""
+        for refused in (True, False):
+            with self.subTest(refused=refused):
+                # Arrange
+                core = ComfyUICore("texturecraft")
+                self.addCleanup(core.destroy)
+                core.set_workflow(Workflow(name="Panel workflow"))
+                self._serve_workflows({(WorkflowSourceType.USER, "scale"): _scale_workflow_pair()})
+                waiting = ComfyUIJob(context_name=core.context_name)
+                other_server = ComfyUIJob(context_name=core.context_name, host="other.example")
+                queue = mock.Mock(spec=QueueInterface)
+                queue.submit_graphs.side_effect = (
+                    QueueSubmissionError("queue refused") if refused else partial(_accept_graphs, queue)
+                )
+
+                with (
+                    mock.patch.object(core_module, "get_context", return_value=_make_context()),
+                    mock.patch.object(core_module, "get_job_queue", return_value=queue),
+                    mock.patch.object(core_module, "publish_comfyui_event") as publish,
+                ):
+                    # Act
+                    if refused:
+                        with self.assertRaisesRegex(RuntimeError, "queue refused the ComfyUI submission"):
+                            await core.queue_workflow("scale", [], {})
+                    else:
+                        submission = await core.queue_workflow("scale", [], {})
+
+                # Assert
+                self.assertEqual(core.workflow.name, "Panel workflow")
+                self.assertEqual(core.available_workflows, [])
+                self.assertIs(core.state, ComfyUIState.READY)
+                self.assertFalse(core.is_connected)
+                self.assertIsNotNone(other_server.get_schedule_block_reason())
+                self.assertIsNone(get_connected_endpoint(core.context_name))
+                publish.assert_not_called()
+                if refused:
+                    self.assertIsNotNone(waiting.get_schedule_block_reason())
+                    queue.notify_schedule_conditions_changed.assert_not_called()
+                else:
+                    (graph,) = submission.graphs
+                    self.assertIsNone(graph.jobs[0].get_schedule_block_reason())
+                    self.assertIsNone(waiting.get_schedule_block_reason())
+                    self.assertEqual(submission.queued_jobs, tuple(_accept_graphs(queue, submission.graphs)))
+                    queue.notify_schedule_conditions_changed.assert_called_once_with()
+                    with mock.patch.object(connection, "get_job_queue", return_value=queue):
+                        await core.shutdown()
+                    self.assertIsNotNone(graph.jobs[0].get_schedule_block_reason())
+                    self.assertIsNotNone(waiting.get_schedule_block_reason())
+
+    async def test_queue_workflow_selected_input_needs_explicit_prim_paths(self) -> None:
+        """A request with no paths does not fall back to the viewport selection."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        context = _make_context()
+        context.get_selection.return_value.get_selected_prim_paths.return_value = ["/World/Selected"]
+        self._serve_workflows({(WorkflowSourceType.USER, "material"): get_test_workflow_pair()})
+        with (
+            mock.patch.object(core_module, "get_context", return_value=context),
+            mock.patch.object(core_module, "get_job_queue") as get_queue,
+        ):
+            # Act
+            with self.assertRaisesRegex(ComfyUIWorkflowError, "Select at least one target prim"):
+                await core.queue_workflow("material", [], {})
+
+        # Assert
+        context.get_selection.assert_not_called()
+        get_queue.assert_not_called()
+
+    async def test_list_workflows_core_shutdown_refuses_empty_or_nonempty_catalog(self) -> None:
+        """Core shutdown aborts the List request, even if the server returns a complete response."""
+        for empty in (True, False):
+            with self.subTest(empty=empty):
+                # Arrange
+                core = ComfyUICore("texturecraft")
+                exports = {} if empty else {(WorkflowSourceType.USER, "scale"): _scale_workflow_pair()}
+                transport = self._serve_workflows(exports)
+                respond = transport.side_effect
+
+                async def send_request(method: str, endpoint: str, *, empty=empty, core=core, respond=respond) -> dict:
+                    """Destroy the core before the last successful HTTP response."""
+                    if empty or "/full/" in endpoint:
+                        core.destroy()
+                    return respond(method, endpoint)
+
+                transport.side_effect = send_request
+
+                # Act / Assert
+                with self.assertRaisesRegex(ComfyUICoreDestroyedError, "Toolkit service"):
+                    await core.list_workflows()
+
     async def test_create_job_graphs_with_constant_file_preserves_selected_prim_input(self) -> None:
         """A Constant file does not remove the context of another input."""
         for file_type, output, expected_prim in (
@@ -464,7 +847,15 @@ class TestComfyUICore(AsyncTestCase):
                     mock.patch.object(core, "_get_submission_target", return_value=(stage, "/root.usda", "/edit.usda")),
                     mock.patch.object(core_module, "get_context", return_value=context),
                     mock.patch.object(core_module, "run_worker_with_latest_progress", run_worker),
-                    mock.patch.object(core, "_get_material_candidates", return_value=[(material, ["/World/Selected"])]),
+                    mock.patch.object(
+                        core,
+                        "_get_material_candidates",
+                        return_value=[
+                            core_module._MaterialCandidate(
+                                material, {"/World/Selected": None}, {"/World/Selected": None}
+                            )
+                        ],
+                    ),
                     mock.patch.object(core, "_capture_texture_targets", return_value=()),
                     mock.patch.object(
                         type(core.settings), "job_timeout", new_callable=mock.PropertyMock, return_value=7200.0
@@ -503,7 +894,7 @@ class TestComfyUICore(AsyncTestCase):
 
         # Act
         graph = core._create_job_graphs_for_candidates(
-            [(None, stage.GetPseudoRoot(), [], (), {})],
+            [core_module._GraphCandidate(None, stage.GetPseudoRoot(), [])],
             workflow,
             None,
             "/project/project.usda",
@@ -568,7 +959,11 @@ class TestComfyUICore(AsyncTestCase):
 
         # Act
         graph = core._create_job_graphs_for_candidates(
-            [(None, stage.GetPseudoRoot(), [], (), {"1.inputs.model": source_path.as_posix()})],
+            [
+                core_module._GraphCandidate(
+                    None, stage.GetPseudoRoot(), [], overrides={"1.inputs.model": source_path.as_posix()}
+                )
+            ],
             workflow,
             mesh_output,
             "/project/project.usda",
@@ -770,7 +1165,7 @@ class TestComfyUICore(AsyncTestCase):
         material = _make_material("/Asset/Looks/Shared")
         material.GetPrim.return_value.IsValid.return_value = True
         parent = _make_prim("/Asset")
-        parent.IsValid.return_value = True
+        parent.IsA.return_value = False
         first_mesh = _make_prim("/Asset/First")
         first_mesh.IsA.side_effect = lambda schema: schema is UsdGeom.Mesh
         subset = _make_prim("/Asset/First/Subset")
@@ -778,19 +1173,10 @@ class TestComfyUICore(AsyncTestCase):
         subset.GetParent.return_value = first_mesh
         second_mesh = _make_prim("/Asset/Second")
         second_mesh.IsA.side_effect = lambda schema: schema is UsdGeom.Mesh
-        context = _make_context()
-        context.get_stage.return_value.GetPrimAtPath.return_value = parent
-
-        def get_materials(paths, _context_name):
-            self.assertEqual(list(paths), ["/Asset"])
-            return [material, material]
+        stage = mock.MagicMock()
+        stage.GetPrimAtPath.return_value = parent
 
         with (
-            mock.patch(
-                "lightspeed.trex.comfyui.core.core.get_materials_from_prim_paths",
-                side_effect=get_materials,
-            ),
-            mock.patch("lightspeed.trex.comfyui.core.core.get_context", return_value=context),
             mock.patch(
                 "lightspeed.trex.comfyui.core.core.Usd.PrimRange",
                 return_value=[first_mesh, subset, second_mesh],
@@ -798,10 +1184,17 @@ class TestComfyUICore(AsyncTestCase):
             mock.patch("lightspeed.trex.comfyui.core.core.get_bound_material", return_value=material),
         ):
             # Act
-            candidates = core._get_material_candidates(iter(("/Asset",)))
+            candidates = core._get_material_candidates(stage, ("/Asset",))
 
         # Assert
-        self.assertEqual(candidates, [(material, ["/Asset/First", "/Asset/Second"])])
+        self.assertEqual(
+            candidates,
+            [
+                core_module._MaterialCandidate(
+                    material, dict.fromkeys(("/Asset/First", "/Asset/Second")), {"/Asset": None}
+                )
+            ],
+        )
 
     async def test_get_mesh_candidates_selected_keeps_only_the_reference_of_the_picked_prim(self) -> None:
         """Selected keeps the reference that composes the picked prim, and rejects a prim under none."""
@@ -1129,11 +1522,15 @@ class TestComfyUICore(AsyncTestCase):
         inside = _make_material(f"{owner}/XForms/World/Looks/M_Lens")
         outside = _make_material("/RootNode/Looks/mat_B")
         owners = (ReferenceTarget(owner, Sdf.Reference("model.usd"), "/project/mod.usda"),)
-        candidates = [(None, _make_prim("/RootNode/meshes/mesh_A"), ["/RootNode/meshes/mesh_A"], owners, {})]
+        candidates = [core_module._GraphCandidate(None, _make_prim(owner), [owner], owners)]
 
         with (
             mock.patch.object(core_module, "get_context", return_value=_make_context()),
-            mock.patch.object(core, "_get_material_candidates", return_value=[(inside, []), (outside, [])]),
+            mock.patch.object(
+                core,
+                "_get_material_candidates",
+                return_value=[core_module._MaterialCandidate(inside), core_module._MaterialCandidate(outside)],
+            ),
             mock.patch.object(core, "_capture_texture_targets", return_value=()) as capture,
             mock.patch.object(core_module, "add_asset_optimization_jobs"),
             mock.patch.object(core, "_resolve_workflow_inputs", return_value=({}, (), None, False)),
@@ -1153,6 +1550,55 @@ class TestComfyUICore(AsyncTestCase):
 
         # Assert
         capture.assert_called_once_with([outside], core._workflow)
+
+    async def test_get_input_options_reports_mesh_scope_and_replace_constraint(self) -> None:
+        """Texture options require the matching mesh scope, and Replace excludes a Constant mesh."""
+        # Arrange
+        core = ComfyUICore("texturecraft")
+        mesh_port_id = "1.inputs.model"
+        texture_port_id = "2.inputs.image"
+        workflow_inputs = [
+            _workflow_input(
+                mesh_port_id, SelectedMeshResolver(), native_type=pathlib.Path, remix_type=RemixType.MESH_FILE_PATH
+            ),
+            _workflow_input(
+                texture_port_id,
+                SelectedTextureResolver(),
+                native_type=pathlib.Path,
+                remix_type=RemixType.TEXTURE_FILE_PATH,
+            ),
+        ]
+        for apply_behavior in (OutputApplyBehavior.REPLACE, OutputApplyBehavior.APPEND):
+            with self.subTest(apply_behavior=apply_behavior):
+                workflow = Workflow(
+                    inputs=workflow_inputs, output_specs=[_mesh_output("99", apply_behavior=apply_behavior)]
+                )
+
+                # Act
+                options = core.get_input_options(workflow)
+
+                # Assert
+                mesh_options = options[mesh_port_id]
+                texture_options = options[texture_port_id]
+                self.assertEqual(
+                    [(option.resolver_type, option.requires) for option in mesh_options],
+                    [(SelectedMeshResolver, {}), (AllStageMeshesResolver, {}), (ConstantResolver, {})],
+                )
+                self.assertEqual(
+                    [(option.resolver_type, option.requires) for option in texture_options],
+                    [
+                        (SelectedTextureResolver, {mesh_port_id: ("Selected Mesh",)}),
+                        (AllStageTexturesResolver, {mesh_port_id: ("All Meshes",)}),
+                        (ConstantResolver, {mesh_port_id: ("Constant",)}),
+                    ],
+                )
+                for selected, all_stage, constant in (mesh_options, texture_options):
+                    self.assertIsNone(selected.unavailable_reason)
+                    self.assertIsNone(all_stage.unavailable_reason)
+                    if apply_behavior is OutputApplyBehavior.REPLACE:
+                        self.assertRegex(constant.unavailable_reason or "", "Replace")
+                    else:
+                        self.assertIsNone(constant.unavailable_reason)
 
     async def test_create_job_graphs_rejects_replace_without_mesh_input(self) -> None:
         """Replace requires a mesh input before graph preparation starts."""
@@ -1177,7 +1623,7 @@ class TestComfyUICore(AsyncTestCase):
             output_specs=[_mesh_output("99", apply_behavior=OutputApplyBehavior.REPLACE)],
         )
 
-        with self.assertRaisesRegex(RuntimeError, "reads stage references"):
+        with self.assertRaisesRegex(RuntimeError, r"1\.inputs\.model.*Replace"):
             await core._create_job_graphs(["/World/Asset"])
 
     async def test_get_mesh_candidates_rejects_more_than_one_mesh_input(self) -> None:
@@ -1304,7 +1750,9 @@ class TestComfyUICore(AsyncTestCase):
                 core, "_stage_expansion_prim_paths", return_value=["/World/A", "/World/B"]
             ) as stage_paths,
             mock.patch.object(
-                core, "_get_material_candidates", return_value=[(_make_material("/World/Looks/Material"), [])]
+                core,
+                "_get_material_candidates",
+                return_value=[core_module._MaterialCandidate(_make_material("/World/Looks/Material"))],
             ) as material_candidates,
             mock.patch.object(core, "_create_job_graphs_for_candidates", return_value=[graph]) as create_graphs,
         ):
@@ -1318,7 +1766,7 @@ class TestComfyUICore(AsyncTestCase):
             report=mock.ANY,
             is_cancelled=None,
         )
-        material_candidates.assert_called_once_with(["/World/A", "/World/B"])
+        material_candidates.assert_called_once_with(stage, ["/World/A", "/World/B"])
         create_graphs.assert_called_once()
         self.assertIsNone(create_graphs.call_args.args[2])
         workflow_snapshot = create_graphs.call_args.args[1]
@@ -1374,28 +1822,18 @@ class TestComfyUICore(AsyncTestCase):
                 self.assertIs(graphs[0].jobs[-1].apply_binding.handler_type, SaveTextureMetadataHandler)
                 self.assertIsNone(graphs[0].jobs[-1].apply_binding.target)
 
-    async def test_create_job_graphs_requires_texture_getters_to_match_mesh_getter(self) -> None:
-        """Texture inputs must read the same scope as the mesh input: Constant, All, or Selected."""
-        for title, mesh_resolver, texture_resolver, allowed in (
-            (
-                "constant mesh with selected texture",
-                ConstantResolver(pathlib.Path(__file__)),
-                SelectedTextureResolver(),
-                "Constant",
-            ),
-            ("all meshes with selected texture", AllStageMeshesResolver(), SelectedTextureResolver(), "All Textures"),
-            ("selected mesh with all textures", SelectedMeshResolver(), AllStageTexturesResolver(), "Selected Texture"),
-            (
-                "selected mesh with constant texture",
-                SelectedMeshResolver(),
-                ConstantResolver(pathlib.Path(__file__)),
-                "Selected Texture",
-            ),
+    async def test_prepare_submission_rejects_texture_scope_that_does_not_follow_mesh(self) -> None:
+        """A texture input must use the same scope as the mesh input."""
+        for mesh_resolver, texture_resolver, required_mesh_label in (
+            (ConstantResolver(pathlib.Path(__file__)), SelectedTextureResolver(), "Selected Mesh"),
+            (AllStageMeshesResolver(), SelectedTextureResolver(), "Selected Mesh"),
+            (SelectedMeshResolver(), AllStageTexturesResolver(), "All Meshes"),
+            (SelectedMeshResolver(), ConstantResolver(pathlib.Path(__file__)), "Constant"),
         ):
-            with self.subTest(title=title):
+            with self.subTest(mesh=mesh_resolver.label, texture=texture_resolver.label):
                 # Arrange
                 core = ComfyUICore("texturecraft")
-                core._workflow = Workflow(
+                workflow = Workflow(
                     inputs=[
                         _workflow_input(
                             "1.inputs.model",
@@ -1415,10 +1853,47 @@ class TestComfyUICore(AsyncTestCase):
 
                 # Act / Assert
                 with self.assertRaisesRegex(
-                    ResolverConfigurationError,
-                    f"uses {mesh_resolver.label}, so every texture input must use {allowed}",
+                    ResolverConfigurationError, rf"2\.inputs\.image.*1\.inputs\.model.*{required_mesh_label}"
                 ):
-                    await core._create_job_graphs(["/World/Asset"])
+                    await core.prepare_submission(["/World/Asset"], workflow=workflow)
+
+    async def test_get_input_options_includes_mesh_scope_for_registered_texture_subclass(self) -> None:
+        """A registered subclass uses the same mesh scope as its base class."""
+
+        # Arrange
+        class CustomTextureResolver(SelectedTextureResolver):
+            """Use selected textures with a distinct plugin label."""
+
+            label = "Custom Selected Texture"
+
+        workflow = Workflow(
+            inputs=[
+                _workflow_input(
+                    "1.inputs.image",
+                    CustomTextureResolver(),
+                    native_type=pathlib.Path,
+                    remix_type=RemixType.TEXTURE_FILE_PATH,
+                ),
+                _workflow_input(
+                    "2.inputs.model",
+                    SelectedMeshResolver(),
+                    native_type=pathlib.Path,
+                    remix_type=RemixType.MESH_FILE_PATH,
+                ),
+            ],
+            output_specs=[_texture_output("99")],
+        )
+
+        factory = get_resolver_factory()
+        factory.register_plugins([CustomTextureResolver])
+        self.addCleanup(factory.unregister_plugins, [CustomTextureResolver])
+
+        # Act
+        options = ComfyUICore.get_input_options(workflow)
+
+        # Assert
+        custom = next(option for option in options["1.inputs.image"] if option.resolver_type is CustomTextureResolver)
+        self.assertEqual(custom.requires, {"2.inputs.model": ("Selected Mesh",)})
 
     async def test_get_mesh_candidates_without_mesh_input_and_constant_inputs_returns_one_ownerless_candidate(
         self,
@@ -1510,7 +1985,11 @@ class TestComfyUICore(AsyncTestCase):
             mock.patch.object(core_module, "get_context", return_value=context),
             mock.patch.object(core_module, "run_worker_with_latest_progress", run_worker),
             mock.patch.object(
-                core, "_get_material_candidates", return_value=[(material, ["/World/Owner"])]
+                core,
+                "_get_material_candidates",
+                return_value=[
+                    core_module._MaterialCandidate(material, {"/World/Owner": None}, dict.fromkeys(selected_paths))
+                ],
             ) as material_candidates,
             mock.patch.object(core, "_create_job_graphs_for_candidates", return_value=[graph]) as create_graphs,
         ):
@@ -1518,10 +1997,14 @@ class TestComfyUICore(AsyncTestCase):
             graphs = await core._create_job_graphs()
 
         # Assert
-        material_candidates.assert_called_once_with(selected_paths)
+        material_candidates.assert_called_once_with(stage, selected_paths)
         self.assertEqual(
             create_graphs.call_args.args[0],
-            [(material, material.GetPrim.return_value, ["/World/Owner"], (), {})],
+            [
+                core_module._GraphCandidate(
+                    material, material.GetPrim.return_value, ["/World/Owner"], origins=tuple(selected_paths)
+                )
+            ],
         )
         self.assertEqual(graphs, [graph])
 
@@ -1611,7 +2094,7 @@ class TestComfyUICore(AsyncTestCase):
                 with (
                     mock.patch.object(core, "_get_surface_shader_paths", return_value=["/ShaderA", "/ShaderB"]),
                     mock.patch(
-                        "lightspeed.trex.comfyui.core.core.TextureReplacementsCore",
+                        "lightspeed.trex.comfyui.core.core.MaterialReplacementsCore",
                         return_value=replacements_core,
                     ),
                 ):
@@ -2198,9 +2681,11 @@ class TestComfyUICore(AsyncTestCase):
         release_submit = threading.Event()
         queue = mock.MagicMock()
 
-        def submit_graphs(_graphs) -> None:
+        def submit_graphs(_graphs) -> list:
+            """Hold the queue until the test checks the operation guard."""
             submit_started.set()
             release_submit.wait()
+            return []
 
         queue.submit_graphs.side_effect = submit_graphs
 
@@ -2228,10 +2713,11 @@ class TestComfyUICore(AsyncTestCase):
         release_submit = threading.Event()
         queue = mock.MagicMock()
 
-        def submit_graphs(_graphs) -> None:
+        def submit_graphs(_graphs) -> list:
             """Hold the batch transaction until the test releases it."""
             submit_started.set()
             release_submit.wait()
+            return []
 
         queue.submit_graphs.side_effect = submit_graphs
 

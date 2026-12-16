@@ -2,6 +2,10 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [3.3.0]
+### Added
+- `TextureTypeNames` includes `SKYBOX`, so services can accept the Skybox texture type.
+
 ## [3.2.1]
 ### Fixed
 - USD renaming no longer changes open project timeline bounds.

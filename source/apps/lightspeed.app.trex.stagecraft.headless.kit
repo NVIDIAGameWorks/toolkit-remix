@@ -31,7 +31,7 @@ See `docs_dev/agentic-remix/`.
 
 # Core dependencies available to the service stack.
 "lightspeed.trex.stage.core.shared" = {}
-"lightspeed.trex.material.core.shared" = {}
+"lightspeed.trex.material_replacements.core.shared" = {}
 "lightspeed.trex.replacement.core.shared" = {}
 "lightspeed.trex.capture.core.shared" = {}
 "lightspeed.trex.packaging.core" = {}
@@ -48,8 +48,8 @@ See `docs_dev/agentic-remix/`.
 "omni.flux.stage_manager.plugin.interaction.usd" = {}
 
 # Headless-safe events — notification- and viewport-coupled ones are excluded below.
-# `lightspeed.event.autosave` is deliberately absent: it is driven by a GUI-modal prompt, so this
-# app performs no auto-save at all and clients save explicitly through the service stack.
+# `lightspeed.event.autosave` is deliberately absent: it is driven by a GUI-modal prompt. Changes made
+# through the service stack save on their own instead (`service_auto_save` below).
 "lightspeed.event.events" = {}
 "lightspeed.event.app_start" = {}
 "lightspeed.event.app_shutdown" = {}
@@ -60,7 +60,8 @@ See `docs_dev/agentic-remix/`.
 "lightspeed.event.save_recent" = {}
 "lightspeed.event.save_root_mod" = {}
 "lightspeed.event.save_global_muteness" = {}
-"lightspeed.event.copy_ref_to_override" = {}
+# Keeps the mod layer the edit target, as in the window: without it, a route could write a layer the game does not read.
+"lightspeed.event.switch_to_replacement" = {}
 
 [settings]
 "@import@" = [
@@ -88,6 +89,11 @@ host = "127.0.0.1"
 port = 18014
 allow_port_range = true
 
+# There is no Save prompt here and the game shows only what is saved, so every change made through the
+# REST routes or MCP tools saves the project.
+[settings.exts."lightspeed.trex.service.core"]
+service_auto_save = true
+
 # base.kit pulls lightspeed.dependencies, which loads omni.kit.splash as a deferred_dependency at
 # runtime via loadExtension(). That bypasses both [settings.app.exts] excluded and
 # --/app/extensions/excluded/N=, so overriding the deferred list is the only way to suppress it.
@@ -110,6 +116,9 @@ context = ""
 [settings.exts."lightspeed.event.save_root_mod"]
 context = ""
 
+[settings.exts."lightspeed.event.switch_to_replacement"]
+context = ""
+
 # Settings-level exclusions — GUI/notification/viewport pieces pulled in transitively.
 # KNOWN TRAP: `repo_precache_exts` appends a second `[settings.app.exts]` at the end of this file.
 # Kit merges the two and the exclusions below do take effect, but `tomllib` rejects the file. No
@@ -121,7 +130,6 @@ excluded = [
     # here. A boot log confirms none of them start.
     "lightspeed.event.generate_thumbnail",
     "lightspeed.event.layers_cleanup",
-    "lightspeed.event.switch_to_replacement",
     "lightspeed.event.validate_project",
 ]
 

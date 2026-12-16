@@ -18,7 +18,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import omni.kit.test
 import omni.usd
@@ -53,6 +53,74 @@ class TestSetup(omni.kit.test.AsyncTestCase):
         self.assertEqual("Ingestion", mock_register_items.call_args_list[1].args[0][0].name)
         modding_subscription.set_enabled.assert_called_once_with(False)
         ingestion_subscription.set_enabled.assert_not_called()
+
+    async def test_open_workspace_request_shows_the_viewport_only_for_the_open_project(self):
+        """Load the Modding tab for the open project when no viewport shows, and answer with the load to await."""
+        project = MagicMock()
+        project.GetRootLayer.return_value.anonymous = False
+        new_stage = MagicMock()
+        new_stage.GetRootLayer.return_value.anonymous = True
+        pending_load = MagicMock()
+        pending_load.done.return_value = False
+        finished_load = MagicMock()
+        finished_load.done.return_value = True
+        hidden = MagicMock(visible=False)
+        # The Viewport window stays visible while another tab of its dock, such as the Logic Graph, is in front of it.
+        covered = MagicMock(visible=True, selected_in_dock=False)
+        modding = _setup_module._LayoutFiles.WORKSPACE_PAGE
+        test_cases = [
+            # (title, requested layout and context, stage, kept load, Viewport window, expected answer)
+            ("Home page", (modding, ""), project, None, hidden, "new load"),
+            ("viewport on screen behind another tab", (modding, ""), project, None, covered, None),
+            # The load shows the Viewport window before it lays out the tab.
+            ("load already running", (modding, ""), project, pending_load, covered, "pending load"),
+            # A finished load stays kept until its done callback runs.
+            ("load just finished", (modding, ""), project, finished_load, hidden, "new load"),
+            ("another layout", (_setup_module._LayoutFiles.INGESTCRAFT, ""), project, None, hidden, None),
+            ("another context", (modding, "texturecraft"), project, None, hidden, None),
+            ("new stage", (modding, ""), new_stage, None, hidden, None),
+        ]
+
+        for title, request, stage, pending, viewport_window, expected_answer in test_cases:
+            with self.subTest(title=title):
+                # Arrange
+                viewport_window.focus.reset_mock()
+                setup = Setup.__new__(Setup)
+                setup._deferred_tasks = set()
+                setup._context_name = ""
+                setup._context = MagicMock()
+                setup._context.get_stage.return_value = stage
+                setup._workspace_layout_load = pending
+
+                with (
+                    patch.object(
+                        _setup_module.omni.ui.Workspace,
+                        "get_window",
+                        side_effect=lambda title, window=viewport_window: (
+                            window if title == _setup_module._WindowNames.VIEWPORT.value else None
+                        ),
+                    ),
+                    patch.object(
+                        _setup_module,
+                        "_get_quicklayout_config",
+                        side_effect=lambda name: f"{name}.json",
+                    ),
+                    patch.object(_setup_module, "load_layout") as mock_load_layout,
+                ):
+                    # Act
+                    answer = setup._on_open_workspace(*request)
+
+                # Assert
+                answers = {"new load": mock_load_layout.return_value, "pending load": pending_load, None: None}
+                self.assertIs(answers[expected_answer], answer)
+                self.assertIs(
+                    answers["new load"] if expected_answer == "new load" else pending, setup._workspace_layout_load
+                )
+                workspace_layout = f"{_setup_module._LayoutFiles.WORKSPACE_PAGE}.json"
+                expected_loads = [call(workspace_layout)] if expected_answer == "new load" else []
+                self.assertEqual(expected_loads, mock_load_layout.call_args_list)
+                # The request never changes which tab of the Viewport's dock is in front.
+                viewport_window.focus.assert_not_called()
 
     async def test_pending_ingestion_activation_ignores_another_click(self):
         """Ignore another IngestCraft activation while one task is pending."""
@@ -812,7 +880,7 @@ class TestSetup(omni.kit.test.AsyncTestCase):
         # Arrange
         load_workfile_subscription = MagicMock()
         event_manager = MagicMock()
-        event_manager.subscribe_global_custom_event.side_effect = [MagicMock(), load_workfile_subscription]
+        event_manager.subscribe_global_custom_event.side_effect = [MagicMock(), load_workfile_subscription, MagicMock()]
         context = MagicMock()
         contexts = MagicMock()
         contexts.get_usd_context.return_value = context

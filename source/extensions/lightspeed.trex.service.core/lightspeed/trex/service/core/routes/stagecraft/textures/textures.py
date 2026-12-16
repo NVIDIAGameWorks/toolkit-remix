@@ -17,8 +17,8 @@
 
 __all__ = ["TextureReplacementsService"]
 
-from lightspeed.trex.texture_replacements.core.shared import TextureReplacementsCore
-from lightspeed.trex.texture_replacements.core.shared.data_models import (
+from lightspeed.trex.material_replacements.core.shared import MaterialReplacementsCore
+from lightspeed.trex.material_replacements.core.shared.data_models import (
     GetTexturesQueryModel,
     PrimPathsResponseModel,
     ReplaceTexturesRequestModel,
@@ -28,6 +28,8 @@ from lightspeed.trex.texture_replacements.core.shared.data_models import (
 )
 from omni.flux.asset_importer.core.data_models import TextureTypeNames
 from omni.flux.service.factory import ServiceBase
+
+from ....saving import auto_save_after
 
 
 class TextureReplacementsService(ServiceBase):
@@ -40,7 +42,7 @@ class TextureReplacementsService(ServiceBase):
         """
 
         self.__context_name = context_name
-        self.__texture_core = TextureReplacementsCore(context_name=context_name)
+        self.__texture_core = MaterialReplacementsCore(context_name=context_name)
 
         super().__init__()
 
@@ -101,8 +103,12 @@ class TextureReplacementsService(ServiceBase):
         @self.router.put(
             path="/",
             operation_id="override_textures",
-            description="Override the given textures on the current edit target in the current stage.",
+            description=(
+                "Override the given textures on the current edit target in the current stage. Refuses an edit target "
+                "outside the mod layer."
+            ),
         )
+        @auto_save_after(context_name)
         async def override_textures(
             body: ServiceBase.inject_hidden_fields(ReplaceTexturesRequestModel, context_name=context_name),
         ) -> str:

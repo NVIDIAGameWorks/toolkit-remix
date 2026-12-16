@@ -17,18 +17,24 @@
 
 import pathlib
 import tempfile
+from copy import deepcopy
 from unittest.mock import AsyncMock, patch
 
 import omni.usd
 from lightspeed.trex.comfyui.core.api import ComfyUIAPI
 from lightspeed.trex.comfyui.core.core import ComfyUICore
-from lightspeed.trex.comfyui.core.enums import RemixType
+from lightspeed.trex.comfyui.core.enums import IntroducingLayer, RemixType
 from lightspeed.trex.comfyui.core.job import ComfyUIJob
 from lightspeed.trex.comfyui.core.models import ComfyUIWorkflowRequest, Workflow, WorkflowInput, WorkflowOutput
-from lightspeed.trex.comfyui.core.resolvers import SelectedPrimPathResolver, SelectedTextureResolver
+from lightspeed.trex.comfyui.core.resolvers import (
+    AllStageTexturesResolver,
+    ConstantResolver,
+    SelectedPrimPathResolver,
+    SelectedTextureResolver,
+)
 from omni.flux.utils.tests.context_managers import get_test_data_path
 from omni.kit.test import AsyncTestCase
-from pxr import Sdf, UsdGeom, UsdShade
+from pxr import Sdf, Usd, UsdGeom, UsdShade
 
 
 class TestUsdMaterialCandidatesE2E(AsyncTestCase):
@@ -194,9 +200,8 @@ class TestUsdMaterialCandidatesE2E(AsyncTestCase):
         self.assertEqual(generation_job.material_path, "/Instances/Instance/Looks/InstanceMaterial")
         self.assertEqual(generation_job.prim_paths, ["/Instances/Instance/Mesh"])
 
-    async def test_prepare_submission_mixed_materials_preserves_exact_skip_reasons(self) -> None:
-        """Preparation preserves excluded material reasons and accepts only complete inputs."""
-        # One real material supplies albedo. Two other materials lack that input.
+    def _configure_albedo_workflow(self) -> Workflow:
+        """Author one usable albedo and configure the workflow to read it."""
         stage = self._context.get_stage()
         shader = UsdShade.Shader.Get(stage, "/Asset/Looks/Shared/Shader")
         texture = get_test_data_path(
@@ -207,17 +212,85 @@ class TestUsdMaterialCandidatesE2E(AsyncTestCase):
         UsdShade.Material.Get(stage, "/Asset/Looks/Shared").CreateSurfaceOutput().ConnectToSource(
             shader.ConnectableAPI(), "surface"
         )
-        paths = ["/Asset/Looks/MissingFirst", "/Asset/Looks/Shared", "/Asset/Looks/MissingLast"]
-        for path in (paths[0], paths[2]):
-            UsdShade.Material.Define(stage, path)
-        workflow = self._core.workflow
+        workflow = deepcopy(self._core.workflow)
         workflow.inputs[0].native_type = pathlib.Path
         workflow.inputs[0].default_value = pathlib.Path()
         workflow.inputs[0].value = SelectedTextureResolver(context_name="")
         workflow.inputs[0].remix_type = RemixType.TEXTURE_FILE_PATH
-        self._core.set_workflow(workflow)
+        return workflow
 
-        # The real public preparation path retains both excluded reasons around the accepted material.
-        submission = await self._core.prepare_submission(paths)
-        self.assertEqual([graph.jobs[0].material_path for graph in submission.graphs], [paths[1]])
+    async def test_prepare_submission_preserves_every_path_for_shared_skipped_material(self) -> None:
+        """A mesh and its directly selected material both report the same skip reason."""
+        # Add two materials without albedo. Bind one to a mesh and select it twice.
+        workflow = self._configure_albedo_workflow()
+        stage = self._context.get_stage()
+        missing = UsdShade.Material.Define(stage, "/Asset/Looks/Missing")
+        mesh = UsdGeom.Mesh.Define(stage, "/Asset/MissingMesh")
+        UsdShade.MaterialBindingAPI(mesh).Bind(missing)
+        other = UsdShade.Material.Define(stage, "/Asset/Looks/OtherMissing")
+        missing_mesh_path = str(mesh.GetPath())
+        missing_material_path = str(missing.GetPath())
+        shared_path = "/Asset/Looks/Shared"
+        other_path = str(other.GetPath())
+        paths = [missing_mesh_path, shared_path, missing_material_path, other_path, missing_mesh_path]
+
+        # Prepare the actual selection. Report each excluded path once in request order.
+        submission = await self._core.prepare_submission(paths, workflow=workflow)
+        self.assertEqual([graph.jobs[0].material_path for graph in submission.graphs], [shared_path])
         self.assertEqual(submission.skip_reasons, ("This material has no albedo texture.",) * 2)
+        self.assertEqual(
+            [(skip.prim_path, skip.reason) for skip in submission.skipped_prims],
+            [
+                (path, "This material has no albedo texture.")
+                for path in (missing_mesh_path, missing_material_path, other_path)
+            ],
+        )
+
+    async def test_prepare_submission_stage_wide_reports_material_instead_of_ignored_camera(self) -> None:
+        """Stage-wide preparation ignores prim paths and reports skips for its actual material candidates."""
+        # Add a camera and a material that cannot supply an albedo texture.
+        workflow = self._configure_albedo_workflow()
+        stage = self._context.get_stage()
+        camera = UsdGeom.Camera.Define(stage, "/Asset/Camera")
+        missing = UsdShade.Material.Define(stage, "/Asset/Looks/Missing")
+        workflow.inputs[0].value = AllStageTexturesResolver(context_name="", introducing_layer=IntroducingLayer.ANY)
+
+        for paths in ([], [str(camera.GetPath())]):
+            with self.subTest(paths=paths):
+                # Process the stage with or without an explicit selection. Report the missing material, not the camera.
+                submission = await self._core.prepare_submission(paths, workflow=workflow)
+                self.assertEqual([graph.jobs[0].material_path for graph in submission.graphs], ["/Asset/Looks/Shared"])
+                skips = {skip.prim_path: skip.reason for skip in submission.skipped_prims}
+                self.assertEqual(skips[str(missing.GetPath())], "This material has no albedo texture.")
+                self.assertNotIn(str(camera.GetPath()), skips)
+
+    async def test_prepare_submission_texture_output_binds_two_constant_meshes(self) -> None:
+        """Texture preparation can read two fixed mesh files without selecting a mesh candidate."""
+        # Create two mesh files and use both as fixed inputs to the texture workflow.
+        sources = [pathlib.Path(self._temporary_directory.name) / f"mesh{index}.usda" for index in range(2)]
+        for source in sources:
+            mesh_stage = Usd.Stage.CreateNew(source.as_posix())
+            UsdGeom.Mesh.Define(mesh_stage, "/Mesh")
+            mesh_stage.GetRootLayer().Save()
+        workflow = Workflow(
+            api={"1": {"inputs": {"mesh0": "", "mesh1": ""}}},
+            inputs=[
+                WorkflowInput(
+                    port_id=f"1.inputs.mesh{index}",
+                    label=f"Mesh {index}",
+                    native_type=pathlib.Path,
+                    default_value=pathlib.Path(),
+                    value=ConstantResolver(source),
+                    remix_type=RemixType.MESH_FILE_PATH,
+                )
+                for index, source in enumerate(sources)
+            ],
+            output_specs=self._core.workflow.output_specs,
+        )
+
+        # Prepare without a selection. The generation request binds both files in one graph.
+        (graph,) = (await self._core.prepare_submission([], workflow=workflow)).graphs
+        request = next(binding.value for binding in graph.literal_inputs if binding.port is ComfyUIJob.WORKFLOW_REQUEST)
+        self.assertEqual(
+            [binding.source for binding in request.input_bindings], [source.as_posix() for source in sources]
+        )

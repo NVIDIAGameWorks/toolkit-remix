@@ -983,6 +983,36 @@ class TestLayerManagerCore(AsyncTestCase):
             self.assertEqual(result, expected_layers)
             self.assertEqual(len(result), 5)
 
+    async def test_require_replacement_edit_target_should_refuse_layers_outside_the_mod_layer_tree(self):
+        async with open_test_project("usd/full_project/full_project.usda", __name__) as project_url:
+            base_path = OmniUrl(project_url.parent_url)
+            stage = self.context.get_stage()
+            mod_layer = Sdf.Layer.FindOrOpen((base_path / "mod.usda").path)
+            sublayer = Sdf.Layer.FindOrOpen((base_path / "sublayer_child_01.usda").path)
+            cases = [
+                ("the mod layer", mod_layer, False, None),
+                ("a sublayer of the mod layer", sublayer, False, None),
+                ("the project file", stage.GetRootLayer(), False, f"not the mod layer, {mod_layer.identifier}"),
+                ("the project file, with the mod layer locked", stage.GetRootLayer(), True, "unlock it"),
+            ]
+            for title, edit_target, mod_locked, refusal in cases:
+                with self.subTest(title=title):
+                    # Arrange
+                    self.layer_manager.lock_layer(mod_layer.identifier, mod_locked)
+                    stage.SetEditTarget(Usd.EditTarget(edit_target))
+
+                    # Act / Assert
+                    if refusal is None:
+                        self.layer_manager.require_replacement_edit_target()
+                    else:
+                        with self.assertRaisesRegex(ValueError, re.escape(refusal)):
+                            self.layer_manager.require_replacement_edit_target()
+
+    async def test_require_replacement_edit_target_should_say_when_the_project_has_no_mod_layer(self):
+        # Act / Assert
+        with self.assertRaisesRegex(ValueError, "the project has no mod layer"):
+            self.layer_manager.require_replacement_edit_target()
+
     async def test_get_valid_transfer_target_layers_should_return_unlocked_replacement_tree_layers_in_sublayer_order(
         self,
     ):

@@ -41,6 +41,8 @@ from lightspeed.layer_manager.core.data_models import (
 from omni.flux.service.factory import ServiceBase
 from pydantic import Field
 
+from ....saving import auto_save_after
+
 
 class LayerManagerService(ServiceBase):
     def __init__(self, context_name: str = ""):
@@ -83,9 +85,12 @@ class LayerManagerService(ServiceBase):
                 "Use -1 to get all the layers.",
             ),
         ) -> LayerStackResponseModel:
-            return self.__layer_core.get_layer_stack_with_data_models(
-                GetLayersQueryModel(layer_types=self.__get_layer_types(layer_types), layer_count=layer_count)
-            )
+            try:
+                return self.__layer_core.get_layer_stack_with_data_models(
+                    GetLayersQueryModel(layer_types=self.__get_layer_types(layer_types), layer_count=layer_count)
+                )
+            except ValueError as error:
+                ServiceBase.raise_error(422, error)
 
         @self.router.get(
             path="/{layer_id:path}/sublayers",
@@ -113,6 +118,7 @@ class LayerManagerService(ServiceBase):
                 ServiceBase.raise_error(422, e)
 
         @self.router.post(path="/", operation_id="create_layer", description="Create a layer in the current stage.")
+        @auto_save_after(context_name)
         async def create_layer(
             body: ServiceBase.inject_hidden_fields(CreateLayerRequestModel, context_name=context_name),
         ) -> str:
@@ -135,6 +141,7 @@ class LayerManagerService(ServiceBase):
                 "just the selected prims, so it is not a substitute for deleting prims."
             ),
         )
+        @auto_save_after(context_name)
         async def remove_layer(
             body: ServiceBase.inject_hidden_fields(DeleteLayerRequestModel, context_name=context_name),
             layer_id: str = ServiceBase.validate_path_param(
@@ -151,6 +158,7 @@ class LayerManagerService(ServiceBase):
             operation_id="move_layer",
             description="Move a layer in the current stage.",
         )
+        @auto_save_after(context_name)
         async def move_layer(
             body: ServiceBase.inject_hidden_fields(MoveLayerRequestModel, context_name=context_name),
             layer_id: str = ServiceBase.validate_path_param(
@@ -170,6 +178,7 @@ class LayerManagerService(ServiceBase):
             operation_id="lock_layer",
             description="Lock or unlock a layer in the current stage.",
         )
+        @auto_save_after(context_name)
         async def lock_layer(
             body: ServiceBase.inject_hidden_fields(LockLayerRequestModel, context_name=context_name),
             layer_id: str = ServiceBase.validate_path_param(
@@ -189,6 +198,7 @@ class LayerManagerService(ServiceBase):
                 "just the selected prims, so it is not a substitute for deleting prims."
             ),
         )
+        @auto_save_after(context_name)
         async def mute_layer(
             body: ServiceBase.inject_hidden_fields(MuteLayerRequestModel, context_name=context_name),
             layer_id: str = ServiceBase.validate_path_param(
@@ -227,6 +237,7 @@ class LayerManagerService(ServiceBase):
             operation_id="set_edit_target_layer",
             description="Set the active edit target in the current stage.",
         )
+        @auto_save_after(context_name)
         async def set_edit_target_layer(
             layer_id: str = ServiceBase.validate_path_param(
                 SetEditTargetPathParamModel,

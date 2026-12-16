@@ -17,11 +17,11 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 import re
 import typing
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 
 import carb
 import omni.client
@@ -30,6 +30,7 @@ import omni.kit.commands
 import omni.kit.undo
 import omni.usd
 from lightspeed.common import constants
+from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core.data_models import LayerType as _LayerType
 from lightspeed.tool.material.core import ToolMaterialCore as _ToolMaterialCore
@@ -43,8 +44,10 @@ from lightspeed.trex.utils.common.prim_utils import get_children_prims
 from lightspeed.trex.utils.common.prim_utils import get_extended_selection as _get_extended_selection
 from lightspeed.trex.utils.common.prim_utils import get_prim_paths as _get_prim_paths
 from lightspeed.trex.utils.common.prim_utils import get_prototype as _get_prototype
+from lightspeed.trex.utils.common.prim_utils import includes_hash as _includes_hash
 from lightspeed.trex.utils.common.prim_utils import is_light as _is_light
 from lightspeed.trex.utils.common.prim_utils import is_mesh_asset as _is_mesh_asset
+from lightspeed.trex.utils.common.camera import compute_world_range as _compute_world_range
 from omni.flux.asset_importer.core.data_models import SUPPORTED_ASSET_EXTENSIONS as _SUPPORTED_ASSET_EXTENSIONS
 from omni.flux.asset_importer.core.data_models import SUPPORTED_TEXTURE_EXTENSIONS as _SUPPORTED_TEXTURE_EXTENSIONS
 from omni.flux.asset_importer.core.data_models import TextureTypes as _TextureTypes
@@ -54,8 +57,8 @@ from omni.flux.utils.common.omni_url import OmniUrl as _OmniUrl
 from omni.flux.utils.dialog import ErrorPopup
 from omni.kit.usd_undo import UsdLayerUndo as _UsdLayerUndo
 from omni.usd.commands import remove_prim_spec as _remove_prim_spec
+from pxr import Ar, Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel
 from pydantic import BaseModel, ConfigDict, ValidationError
-from pxr import Sdf, Usd, UsdGeom, UsdShade, UsdSkel
 
 if typing.TYPE_CHECKING:
     from lightspeed.trex.selection_tree.widget.selection_tree.model import ItemInstance as _ItemInstance
@@ -70,16 +73,21 @@ from .data_models import (
     DefaultAssetDirectory,
     DirectoryResponseModel,
     FilePathsResponseModel,
+    FramePrimsRequestModel,
     GetAvailableAssetsQueryModel,
     GetPrimsQueryModel,
+    GetReferencesQueryModel,
     GetTexturesQueryModel,
     PrimInstancesPathParamModel,
     PrimPathsResponseModel,
-    PrimReferencePathParamModel,
+    ExistingPrimPathParamModel,
     PrimTexturesPathParamModel,
+    PrimXformResponseModel,
     ReferenceResponseModel,
     ReplaceReferenceRequestModel,
+    SetPrimXformRequestModel,
     SetSelectionPathParamModel,
+    SetSelectionRequestModel,
     TexturesResponseModel,
 )
 from .skeleton import (
@@ -93,6 +101,12 @@ from .skeleton import (
 )
 
 _DEFAULT_PRIM_TAG = "<Default Prim>"
+
+
+def _get_reference_file(reference: Sdf.Reference, layer: Sdf.Layer) -> str:
+    """Get the file a reference resolves to in the bound resolver context, or its path anchored to the layer if none."""
+    anchored = layer.ComputeAbsolutePath(reference.assetPath)
+    return str(Ar.GetResolver().Resolve(anchored)) or anchored
 
 
 class _LightClipboardModel(BaseModel):
@@ -219,15 +233,53 @@ class Setup:
 
     # DATA MODEL FUNCTIONS
 
-    def select_prim_paths_with_data_model(self, body: SetSelectionPathParamModel):
+    def select_prim_paths_with_data_model(self, body: SetSelectionPathParamModel | SetSelectionRequestModel):
         self.select_prim_paths(body.prim_paths)
+
+    def frame_prim_paths_with_data_model(self, body: FramePrimsRequestModel):
+        """Frame prims in this context's viewport, through the event that the Focus in Viewport action fires.
+
+        Args:
+            body: The prims to frame.
+
+        Raises:
+            ValueError: If no viewport shows this context, as in the headless app.
+            RuntimeError: If the viewport could not move its camera.
+        """
+        answers = _get_event_manager_instance().call_global_custom_event(
+            constants.GlobalEventNames.VIEWPORT_FRAME_PRIMS_REQUEST.value, body.prim_paths, self._context_name
+        )
+        # No answer comes from the headless app; None comes from the window when no viewport shows this context.
+        frame_results = [framed for framed in answers if framed is not None]
+        if not frame_results:
+            raise ValueError("Nothing was framed: no viewport shows the project. The headless Toolkit has none.")
+        if not any(frame_results):
+            raise RuntimeError(
+                "Nothing was framed: the viewport could not move its camera. See the Kit log for the cause."
+            )
 
     def get_prim_paths_with_data_model(self, query: GetPrimsQueryModel) -> PrimPathsResponseModel:
         prim_paths = []
 
         selection = None
         if query.return_selection:
-            selection = _get_extended_selection(context_name=self._context_name)
+            selection = (
+                _get_extended_selection(context_name=self._context_name)
+                if query.extended_selection
+                else self.get_selected_prim_paths()
+            )
+            if not query.extended_selection and query.prim_types is None:
+                # The type filters below keep only asset-side prims: keep every selected prim, instances included.
+                return PrimPathsResponseModel(
+                    prim_paths=_filter_prims_paths(
+                        lambda prim: _includes_hash(prim, query.prim_hashes),
+                        prim_paths=selection,
+                        filter_session_prims=query.filter_session_prims,
+                        layer_id=query.layer_identifier,
+                        exists=query.exists,
+                        context_name=self._context_name,
+                    )
+                )
 
         for prim_type in query.prim_types if query.prim_types is not None else [None]:
             prim_paths += _get_prim_paths(
@@ -259,19 +311,49 @@ class Setup:
             )
         )
 
-    def get_reference_with_data_model(self, params: PrimReferencePathParamModel) -> ReferenceResponseModel:
-        introducing_prim, references = AssetReplacementsValidators.get_prim_references(
-            params.prim_path, self._context_name
+    def get_reference_with_data_model(
+        self, params: ExistingPrimPathParamModel, query: GetReferencesQueryModel | None = None
+    ) -> ReferenceResponseModel:
+        query = query or GetReferencesQueryModel()
+        stage = omni.usd.get_context(self._context_name).get_stage()
+        holder, references = AssetReplacementsValidators.get_prim_references(
+            params.prim_path, self._context_name, stage=stage
         )
-        return ReferenceResponseModel(
-            reference_paths=[
-                (str(introducing_prim.GetPath()), (str(ref.assetPath), layer.identifier)) for ref, layer in references
-            ]
-        )
+        held = [(holder.GetPath(), references)]
+        if query.include_children:
+            prim = stage.GetPrimAtPath(params.prim_path)
+            # An instance's parts come from its model: an instanceable instance shows none, and its own prims are not parts
+            for child in (_get_prototype(prim) or prim).GetChildren():
+                if not child.HasAuthoredReferences():
+                    continue
+                holder, references = AssetReplacementsValidators.get_prim_references(
+                    str(child.GetPath()), self._context_name, stage=stage
+                )
+                part = prim.GetPath().AppendChild(child.GetName())
+                # A child whose references did not compose reports the prim above it, which is already listed, and an
+                # instance that selects another variant than its model does not compose every child of it
+                if holder == child and stage.GetPrimAtPath(part):
+                    held.append((part, references))
+        # A search path anchors to itself, so only the stage's resolver finds its file
+        with Ar.ResolverContextBinder(stage.GetPathResolverContext()):
+            return ReferenceResponseModel(
+                reference_paths=[
+                    (
+                        str(holder),
+                        (
+                            _get_reference_file(ref, layer) if query.absolute_paths else str(ref.assetPath),
+                            layer.identifier,
+                        ),
+                    )
+                    for holder, references in held
+                    for ref, layer in references
+                ]
+            )
 
     def replace_reference_with_data_model(
-        self, params: PrimReferencePathParamModel, body: ReplaceReferenceRequestModel
+        self, params: ExistingPrimPathParamModel, body: ReplaceReferenceRequestModel
     ) -> ReferenceResponseModel:
+        self._layer_manager.require_replacement_edit_target()
         with omni.kit.undo.group():
             stage = self._context.get_stage()
             edit_target_layer = stage.GetEditTarget().GetLayer()
@@ -306,8 +388,9 @@ class Setup:
         )
 
     def append_reference_with_data_model(
-        self, params: PrimReferencePathParamModel, body: AppendReferenceRequestModel
+        self, params: ExistingPrimPathParamModel, body: AppendReferenceRequestModel
     ) -> ReferenceResponseModel:
+        self._layer_manager.require_replacement_edit_target()
         with omni.kit.undo.group():
             stage = self._context.get_stage()
             edit_target_layer = stage.GetEditTarget().GetLayer()
@@ -386,6 +469,39 @@ class Setup:
 
         return FilePathsResponseModel(file_paths=file_paths)
 
+    def get_xform_with_data_model(self, params: ExistingPrimPathParamModel) -> PrimXformResponseModel:
+        stage = self._context.get_stage()
+        prim = stage.GetPrimAtPath(params.prim_path)
+        xformable = UsdGeom.Xformable(prim)
+        if not xformable:
+            raise ValueError(f"{params.prim_path} has no transform")
+        scale, rotate, _, translate = omni.usd.get_local_transform_SRT(prim, Usd.TimeCode.Default())
+        bounds = _compute_world_range(stage, [params.prim_path])
+        path = prim.GetPath()
+        instance = (
+            path.GetPrefixes()[2]
+            if path.HasPrefix(constants.ROOTNODE_INSTANCES) and path.pathElementCount > 2
+            else None
+        )
+        model = self._get_mesh_asset_prim(stage.GetPrimAtPath(instance) if instance else prim)
+        return PrimXformResponseModel(
+            translate=list(translate),
+            rotate=list(rotate),
+            scale=list(scale),
+            world_position=list(xformable.ComputeLocalToWorldTransform(Usd.TimeCode.Default()).ExtractTranslation()),
+            world_bounds=None
+            if bounds is None
+            else {"minimum": list(bounds.GetMin()), "maximum": list(bounds.GetMax())},
+            instance_path=str(instance) if instance else None,
+            model_path=str(model.GetPath()) if model else None,
+        )
+
+    def set_xform_with_data_model(
+        self, params: ExistingPrimPathParamModel, body: SetPrimXformRequestModel
+    ) -> PrimXformResponseModel:
+        self.set_prim_xform(params.prim_path, body.translate, body.rotate, body.scale, body.world_space)
+        return self.get_xform_with_data_model(params)
+
     # TRADITIONAL FUNCTIONS
 
     def get_children_from_prim(
@@ -448,8 +564,16 @@ class Setup:
             # Make sure the input expects an asset
             if shader_input.GetTypeName() != Sdf.ValueTypeNames.Asset:
                 continue
+            # Make sure the input is set: an input set nowhere holds no texture
+            texture_value = shader_input.Get()
+            if texture_value is None or not texture_value.path:
+                continue
+            # Keep a texture whose file is missing, anchored to the layer that sets it; skip one nothing anchors
+            try:
+                texture_asset_path = _path_utils.get_asset_path_for_attribute(shader_input.GetAttr(), texture_value)
+            except ValueError:
+                continue
             # Make sure the asset is a supported texture
-            texture_asset_path = shader_input.Get().resolvedPath
             if _OmniUrl(texture_asset_path).suffix.lower() not in _SUPPORTED_TEXTURE_EXTENSIONS:
                 continue
             # Store the texture property and the asset path
@@ -1723,6 +1847,55 @@ class Setup:
                 if corresponding_paths:
                     transformable.extend(corresponding_paths)
         return transformable
+
+    def set_prim_xform(
+        self,
+        prim_path: str,
+        translate: Sequence[float] | None = None,
+        rotate: Sequence[float] | None = None,
+        scale: Sequence[float] | None = None,
+        world_space: bool = False,
+    ) -> list[str]:
+        """
+        Set a prim's local transform with the rules of the viewport gizmo, in one undo step.
+
+        A prim inside an instance writes its model-side prototype, so every instance of the model changes.
+
+        Args:
+            prim_path: The prim to move.
+            translate: The new translation, local unless `world_space`. None keeps it.
+            rotate: The new local rotation, Euler degrees in the rotation order of the prim. None keeps it.
+            scale: The new local scale. None keeps it.
+            world_space: Whether `translate` is the world position of the prim's origin.
+
+        Returns:
+            The paths the transform was written to.
+
+        Raises:
+            ValueError: The viewport cannot move the prim, or the edit target is not a layer the game reads.
+            RuntimeError: Kit could not write the transform.
+        """
+        targets = self.filter_transformable_prims([Sdf.Path(prim_path)])
+        if not targets:
+            raise ValueError(
+                f"{prim_path} cannot be moved in the viewport. Use a prim inside an instance, or replace the model first."
+            )
+        self._layer_manager.require_replacement_edit_target()
+        if translate is not None and world_space:
+            # As teleport does: the parent of the given prim, not of its prototype, places the world position.
+            prim = self._context.get_stage().GetPrimAtPath(prim_path)
+            parent_to_world = UsdGeom.Xformable(prim).ComputeParentToWorldTransform(Usd.TimeCode.Default())
+            translate = parent_to_world.GetInverse().Transform(Gf.Vec3d(*translate))
+        new_values = (("new_translation", translate), ("new_rotation_euler", rotate), ("new_scale", scale))
+        values = {name: Gf.Vec3d(*value) for name, value in new_values if value is not None}
+        with omni.kit.undo.group():
+            for target in targets:
+                success, _ = omni.kit.commands.execute(
+                    "TransformPrimSRT", path=target, usd_context_name=self._context_name, **values
+                )
+                if not success:
+                    raise RuntimeError(f"Could not transform {target}. See the Kit log for the cause.")
+        return targets
 
     @staticmethod
     def get_prim_hash(prim_path) -> str:

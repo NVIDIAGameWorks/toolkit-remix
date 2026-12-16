@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.4.3"
+version = "4.1.1"
 authors =["Pierre-Oliver Trottier <ptrottier@nvidia.com>"]
 title = "NVIDIA RTX Remix Micro-Service MCP Server"
 description = "Micro-Service MCP Server Core for NVIDIA RTX Remix"
@@ -12,9 +12,15 @@ category = "other"
 preview_image = "data/preview.png"
 
 [dependencies]
+"lightspeed.common" = {}  # Capture prim naming for the runtime tools
+"lightspeed.layer_manager.core" = {}  # Saves again the layer a failed block's new layer was added under; finds the capture layer
+"lightspeed.trex.schemas" = {}  # Remix category names for the runtime tools
 "lightspeed.trex.service.core" = {}  # Mounts every REST route before this server reflects them
-"omni.flux.pip_archive" = {}  # For FastMCP
+"lightspeed.trex.stage.core.shared" = {}  # Holds the undo history while a block runs
+"omni.flux.custom_tags.core" = {}  # Tags of the meshes in view for the runtime tools
+"omni.flux.pip_archive" = {}  # For FastMCP, the code-mode sandbox and numpy
 "omni.flux.utils.common" = {}  # Toolkit build version for discovery
+"omni.kit.commands" = {}  # Undo groups around code-mode blocks
 "omni.services.core" = {}
 "omni.usd" = {}
 
@@ -24,6 +30,7 @@ port = 18014
 allow_port_range = true
 log_level = "warning"
 transport = "streamable-http"
+sandboxed_code_mode = true
 
 [[python.module]]
 name = "lightspeed.trex.mcp.core"
@@ -31,6 +38,8 @@ name = "lightspeed.trex.mcp.core"
 [[test]]
 dependencies = [
     "lightspeed.trex.tests.dependencies",
+    # The app's resave of the mod layer when another layer is saved
+    "lightspeed.event.save_root_mod",
 ]
 
 args = [
@@ -40,6 +49,9 @@ args = [
 stdoutFailPatterns.exclude = [
     # Generic Error
     "*[omni.kit.registry.nucleus.utils.common] Skipping deletion of:*",
+    # A test makes a layer read-only to prove a block whose save fails says so.
+    "*[omni.usd] Runtime Error: in _WriteToFile*Cannot save layer*",
+    "*[omni.usd] ERROR! Failed to save layer*due to permission issue*",
 ]
 
 [[test]]

@@ -21,6 +21,7 @@ __all__ = ["MaterialCleanupStep"]
 
 import carb
 import omni.kit.commands
+import omni.kit.undo
 import omni.usd
 import omni.usd.commands
 from omni.flux.asset_pipeline.core import PipelineContext, PipelineStep
@@ -106,7 +107,8 @@ def _clear_unassigned_materials(stage: Usd.Stage) -> int:
         and omni.usd.commands.prim_can_be_removed_without_destruction(stage, prim.GetPath())
     ]
     if to_delete:
-        omni.kit.commands.execute("DeletePrims", paths=to_delete, stage=stage)
+        with omni.kit.undo.disabled():
+            omni.kit.commands.execute("DeletePrims", paths=to_delete, stage=stage)
     return len(to_delete)
 
 
@@ -169,17 +171,18 @@ def _create_default_material(stage: Usd.Stage, prim: Usd.Prim) -> None:
     """
     mtl_path = omni.usd.get_stage_next_free_path(stage, f"/AssetImporter/Looks/{prim.GetName()}", False)
 
-    omni.kit.commands.execute(
-        "CreateMdlMaterialPrim",
-        mtl_url="OmniPBR.mdl",
-        mtl_name="OmniPBR",
-        mtl_path=mtl_path,
-        stage=stage,
-    )
-    omni.kit.commands.execute(
-        "BindMaterial",
-        prim_path=prim.GetPath(),
-        material_path=mtl_path,
-        strength=UsdShade.Tokens.strongerThanDescendants,
-        stage=stage,
-    )
+    with omni.kit.undo.disabled():
+        omni.kit.commands.execute(
+            "CreateMdlMaterialPrim",
+            mtl_url="OmniPBR.mdl",
+            mtl_name="OmniPBR",
+            mtl_path=mtl_path,
+            stage=stage,
+        )
+        omni.kit.commands.execute(
+            "BindMaterial",
+            prim_path=prim.GetPath(),
+            material_path=mtl_path,
+            strength=UsdShade.Tokens.strongerThanDescendants,
+            stage=stage,
+        )

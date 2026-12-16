@@ -19,9 +19,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
-import omni.kit.test
 import lightspeed.trex.viewports.shared.widget.extension as _extension
 import lightspeed.trex.viewports.shared.widget.setup_ui as _setup_ui
+import omni.kit.test
 from lightspeed.common.constants import GlobalEventNames
 from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.hydra.remix.core import RemixSupport as _RemixSupport
@@ -51,12 +51,13 @@ class TestSetupUIGameCameraBoundary(omni.kit.test.AsyncTestCase):
 
         with (
             patch(_ENSURE_EDITABLE, return_value=True) as mock_ensure_editable,
-            patch(_FRAME_SELECTION) as mock_frame_selection,
+            patch(_FRAME_SELECTION, return_value=True) as mock_frame_selection,
         ):
-            setup_ui.frame_viewport_selection()
+            framed = setup_ui.frame_viewport_selection()
 
         mock_ensure_editable.assert_called_once_with(viewport_api, "Frame/focus")
         mock_frame_selection.assert_called_once_with(viewport_api=viewport_api)
+        self.assertIs(True, framed)
 
     async def test_frame_selection_cancels_when_game_camera_redirect_fails(self):
         """Frame/focus commands should not mutate the read-only game camera if redirect fails."""
@@ -68,10 +69,11 @@ class TestSetupUIGameCameraBoundary(omni.kit.test.AsyncTestCase):
             patch(_ENSURE_EDITABLE, return_value=False) as mock_ensure_editable,
             patch(_FRAME_SELECTION) as mock_frame_selection,
         ):
-            setup_ui.frame_viewport_selection()
+            framed = setup_ui.frame_viewport_selection()
 
         mock_ensure_editable.assert_called_once_with(viewport_api, "Frame/focus")
         mock_frame_selection.assert_not_called()
+        self.assertIs(False, framed)
 
 
 class _DestroyedViewport:
@@ -365,12 +367,13 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
 
     async def test_frame_prims_request_routes_to_viewport_for_requested_context(self):
         # Arrange
-        viewport = MagicMock(destroyed=False)
+        viewport = MagicMock(destroyed=False, window_visible=True)
+        viewport.frame_viewport_selection.return_value = False
         _extension._VIEWPORT_MANAGER_INSTANCE["texturecraft"] = viewport
         paths = ["/World/A", "/World/B"]
 
         # Act
-        _get_event_manager_instance().call_global_custom_event(
+        framed = _get_event_manager_instance().call_global_custom_event(
             GlobalEventNames.VIEWPORT_FRAME_PRIMS_REQUEST.value,
             paths,
             "texturecraft",
@@ -378,17 +381,24 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
 
         # Assert
         viewport.frame_viewport_selection.assert_called_once_with(paths)
+        self.assertEqual([False], framed)
 
-    async def test_frame_prims_request_without_matching_viewport_is_safe_noop(self):
-        # Arrange
-        extension = _extension.TrexViewportSharedExtension()
+    async def test_frame_prims_request_without_a_shown_viewport_answers_none(self):
+        """Answer None, and leave the camera alone, when no viewport of the context is on screen."""
+        hidden_viewport = MagicMock(window_visible=False)
+        for title, viewport in (("no viewport", None), ("hidden viewport", hidden_viewport)):
+            with self.subTest(title=title):
+                # Arrange
+                extension = _extension.TrexViewportSharedExtension()
 
-        with patch.object(_extension, "get_instance", return_value=None) as mock_get_instance:
-            # Act
-            extension._on_frame_prims_requested(["/World/A"], "missing_context")
+                with patch.object(_extension, "get_instance", return_value=viewport) as mock_get_instance:
+                    # Act
+                    framed = extension._on_frame_prims_requested(["/World/A"], "texturecraft")
 
-        # Assert
-        mock_get_instance.assert_called_once_with("missing_context")
+                # Assert
+                mock_get_instance.assert_called_once_with("texturecraft")
+                self.assertIsNone(framed)
+                hidden_viewport.frame_viewport_selection.assert_not_called()
 
     async def test_activate_remix_renderer_async_uses_setting_not_test_mode(self):
         """Renderer activation should honor its setting outside the test-mode shortcut."""

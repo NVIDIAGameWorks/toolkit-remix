@@ -2,6 +2,13 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.2.0]
+### Added
+- Added the prebundle's `bin` folder to `PATH` at startup so its console scripts are found, and pointed `MONTY_BIN` at its `monty` worker so another Monty install cannot replace it
+
+### Changed
+- Upgraded `fastmcp` to 4.1.3 and added `pydantic-monty` 1.2.0, the Code Mode sandbox
+
 ## [4.1.0]
 ### Added
 - Added SQLAlchemy, Alembic, and aiosqlite to the shared pip archive.

@@ -180,12 +180,14 @@ class MeshCandidate:
         owners: Stage owners that receive the generated model. Empty for a processing-only Constant model.
         input_prim_path: Prim that the other workflow inputs resolve from when there is no owner.
         resolved_inputs: Input values, bindings, skip reason, and exclusion flag already resolved for this candidate.
+        origins: Effective selection paths that led to this candidate.
     """
 
     source_path: str | None
     owners: tuple[ReferenceTarget, ...]
     input_prim_path: str | None = None
     resolved_inputs: tuple[dict[str, Any], tuple["ComfyUIInputBinding", ...], str | None, bool] | None = None
+    origins: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

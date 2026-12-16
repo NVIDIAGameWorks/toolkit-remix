@@ -148,6 +148,11 @@ Declare `omni.flux.material_api` as a dependency when using `ShaderInfoAPI`. Its
 metadata after startup without waiting for a material selection or renderer activity. Consumers that already depend on
 a material widget or service using this API inherit that startup ordering and do not need another initialization call.
 
+It creates the USD resolver (`Ar.GetResolver()`) first, on the main thread. MDL's background loads, such as
+`omni.kit.material.library`'s preload once the app is ready, would otherwise create it on a worker thread, and a Python
+call that needs the resolver meanwhile deadlocks the app: the worker's plugin loading needs the GIL that the waiting
+call holds. `omni.usd_resolver` starts before this extension, so the resolver created here is the Omniverse one.
+
 Loading `omni.mdl.neuraylib` alone does not establish this contract. Without `rtx.hydra`, Neuray must be started explicitly
 to register MDL search paths with the USD asset resolver; see
 [MDL module resolution without the RTX renderer](https://docs.omniverse.nvidia.com/kit/docs/omni.mdl.neuraylib/latest/USAGE_PYTHON.html#enable-mdl-module-resolution-without-the-rtx-renderer).

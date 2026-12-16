@@ -137,24 +137,30 @@ its job-type slot until that cleanup ends. A job that settles a worker thread, f
 until the job completes or fails. Repeated `cancel_job` calls for that job do nothing, so they cannot interrupt cleanup.
 
 Call `QueueInterface.retry_job(job_id)` to queue the same failed job without changing its identifier or saved payload.
-This operation resets execution and Apply fields in one SQLite transaction and notifies the scheduler.
+Pass `only_interrupted=True` to accept only a stopped or timed-out attempt with a readable job payload.
+The queue checks that attempt and resets execution and Apply fields in one SQLite transaction.
 It restores descendants skipped by failure propagation unless another prerequisite still failed or was skipped without outputs.
-Explicit skips with different reasons and skipped jobs with outputs remain unchanged. Unknown or non-failed jobs return `False`.
+Explicit skips with different reasons and skipped jobs with outputs remain unchanged. Non-failed jobs return `False`.
 Retry recognizes propagation by the full generated reason. An explicit skip that copies that complete reason is also restored.
 Retry retains the job directory. The executor resets both log files when the next execution starts.
+
+The `actions` module gives the Stop and Retry eligibility rules. Stop accepts a request only while the job runs.
 
 The queue owns each job directory and writes timestamped lifecycle and failure entries to `logs/stdout.log` and
 `logs/stderr.log`. `QueueInterface.delete_graphs(graph_ids, snapshot)` stages unused queue folders inside its transaction
 and restores them if the database write fails. Applied queue folders stay. Published output folders are removed only
 under verified project roots, if the usage snapshot and surviving job inputs do not use them. Remote outputs stay.
+`delete_graphs` is `detach_graphs` followed by `remove_detached_directories`. Call `detach_graphs` on the thread that
+edits stages. It commits the deletion and moves the selected folders out of use. Call `remove_detached_directories` on a
+worker thread, so that recursive removal does not block that thread.
 `Job.get_input_urls(inputs)` reports files from the job payload and currently available persisted typed inputs.
 The queue supplies partial inputs when a connected producer has no result yet. Product jobs must report their file inputs.
 If a surviving input cannot be inspected, all selected output folders stay. An unavailable selected job keeps its
 published folders, but its idle graph records and safe queue folders can be removed. Linked queue folders reject deletion.
 The product registers `usage_snapshot_provider: Callable[[], Awaitable[UsageSnapshot]]` on the queue.
 The widget awaits a fresh snapshot for each count and deletion. Collect open-stage root folders on the UI loop.
-Run project scans on a worker thread, then capture current open-stage dependencies on the UI loop before return.
 Providers must return no verified roots when any project scan fails because references can cross project boundaries.
+Headless Delete scans open stages and removes unused folders on the main loop. It does not yield between these steps.
 `UsageSnapshot.from_urls` normalizes each distinct URL once per call and removes remote URLs.
 Files in use stay with their whole folder.
 Each `FileReference(path, referrer)` keeps a folder only when its referring file is outside that folder.
@@ -188,3 +194,15 @@ Handlers may raise `ApplyExecutionError(reason, diagnostic)` for product-specifi
 text and are never classified from exception-message substrings. Receipt validation or persistence failures occur before
 the external mutation. A process interruption or completion-persistence failure records a retryable operation failure while
 preserving the original receipt, so the idempotent handler can safely finish the same operation after restart.
+A handler raises `ApplyConflictError` when the target cannot accept the operation yet, such as while an edit holds the
+stage. It must change nothing first, and its `get_apply_block_reason()` must also refuse. The runtime then puts a job
+that was idle before the claim back to its disposition and `IDLE`, clears a receipt that this attempt captured, and
+returns the conflict to the caller. A later reconcile applies a pending automatic job.
+
+`ApplyExecutor.subscribe_operation_completed(callback)` registers an async callback for a committed Apply or Revert.
+Each registration has its own handle. The executor retains the callbacks for each operation that starts.
+Each callback receives the `ApplyBinding`. Do not wait for the same executor or submit another action from a callback.
+The executor calls all retained subscribers before it starts the next mutation. Service auto-save uses this subscription.
+
+A callback failure does not change the committed job state.
+The executor reports the error to the caller or logs it for automatic Apply.

@@ -35,7 +35,7 @@ from lightspeed.trex.asset_replacements.core.shared import Setup as _AssetReplac
 from lightspeed.trex.asset_replacements.core.shared.usd_copier import copy_non_usd_asset as _copy_non_usd_asset
 from lightspeed.trex.contexts import get_instance as _trex_contexts_instance
 from lightspeed.trex.contexts.setup import Contexts as _Contexts
-from lightspeed.trex.material.core.shared import Setup as _MaterialCore
+from lightspeed.trex.material_replacements.core.shared import MaterialReplacementsCore as _MaterialCore
 from lightspeed.trex.utils.common.prim_utils import get_reference_file_paths as _get_reference_file_paths
 from lightspeed.trex.utils.common.prim_utils import is_instance as _is_instance
 from lightspeed.trex.utils.common.prim_utils import is_material_prototype as _is_material_prototype
@@ -670,43 +670,16 @@ class SetupUI(_PropertyGroupExpansionMixin):
         callback(value)
 
     def __remove_material_override(self, prims: list[Usd.Prim]):
-        with omni.kit.undo.group():
-            for prim in self.__get_meshes_from_instances(prims):
-                if self._has_material_override([prim]):
-                    _ToolMaterialCore.remove_material_override(self._context_name, prim)
-
-            self.__on_material_changed()
+        self._core.remove_material_overrides(prims)
+        self.__on_material_changed()
 
     def __new_material_override(self, mdl_file_name: str, prims: list[Usd.Prim]):
-        with omni.kit.undo.group():
-            for prim in self.__get_meshes_from_instances(prims):
-                if self._has_material_override([prim]):
-                    self.__remove_material_override([prim])
-                _ToolMaterialCore.create_new_material_override(
-                    self._context_name,
-                    _constants.MATERIAL_OVERRIDE_PATH.format(prim_node=str(prim.GetPath())),
-                    mdl_file_name,
-                    mdl_file_name.split(".", maxsplit=1)[0],
-                    prim,
-                )
-
-            self.__on_material_changed()
+        self._core.create_material_overrides(mdl_file_name, prims)
+        self.__on_material_changed()
 
     def __convert_material(self, mdl_file_name: str, prims: list[Usd.Prim]):
-        with omni.kit.undo.group():
-            _ToolMaterialCore.convert_materials(
-                self.__get_meshes_from_instances(prims),
-                mdl_file_name,
-                context_name=self._context_name,
-            )
-            self.__on_material_changed()
-
-    def __get_meshes_from_instances(self, prims: list[Usd.Prim]) -> list[Usd.Prim]:
-        """Get the meshes from the instances."""
-        return [
-            self._context.get_stage().GetPrimAtPath(prim_path)
-            for prim_path in self._asset_replacement_core.get_corresponding_prototype_prims(prims)
-        ]
+        self._core.convert_materials(mdl_file_name, prims)
+        self.__on_material_changed()
 
     @staticmethod
     def _shorten_material_id_string(input_string: str, size: int, delimiter: str):
@@ -823,18 +796,6 @@ class SetupUI(_PropertyGroupExpansionMixin):
         self._current_material_mdl_file_label.text = label
         self._current_material_mdl_file_label.tooltip = label if tooltip is None else tooltip
 
-    def _has_material_override(self, prims: list[Usd.Prim]) -> bool:
-        for prim in prims:
-            rel = prim.GetRelationship(_constants.MATERIAL_RELATIONSHIP)
-            if not rel.IsValid():
-                continue
-            targets = rel.GetForwardedTargets()
-            for target in targets:
-                stage = prim.GetStage()
-                if targets and not omni.usd.check_ancestral(stage.GetPrimAtPath(target)):
-                    return True
-        return False
-
     @omni.usd.handle_exception
     async def _refresh_material_menu(
         self,
@@ -876,7 +837,7 @@ class SetupUI(_PropertyGroupExpansionMixin):
                 item = omni.ui.MenuItem(
                     "\tRemove Material Override",
                     identifier="remove_material_override",
-                    visible=self._has_material_override(prims),
+                    visible=self._core.has_material_override(prims),
                     tooltip="Removes the material override instance (if it exists) from this specific object only.\n"
                     "This does not apply to shared materials.",
                 )

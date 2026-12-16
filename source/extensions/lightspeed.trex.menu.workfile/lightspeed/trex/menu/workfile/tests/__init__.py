@@ -16,6 +16,7 @@
 """
 
 from .e2e.test_widget import TestWorkFileBurgerMenu
+from .unit.test_addons_window import TestFindAceModKitSkills, TestGetProjectInfo
 from .unit.test_setup_ui import TestSetupUI
 
-__all__ = ["TestSetupUI", "TestWorkFileBurgerMenu"]
+__all__ = ["TestFindAceModKitSkills", "TestSetupUI", "TestWorkFileBurgerMenu"]

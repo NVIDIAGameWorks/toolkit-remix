@@ -15,17 +15,20 @@
 * limitations under the License.
 """
 
+__all__ = ["CustomTagsCore"]
+
 import re
 from contextlib import nullcontext
+from typing import Any
 
 import omni.kit.commands
 import omni.kit.undo
 import omni.usd
 from omni.flux.utils.common import reset_default_attrs as _reset_default_attrs
+from pxr import Sdf, Tf, Usd
 
-# Required to register commands
-from omni.kit.core.collection import commands as _usd_commands  # noqa: F401
-from pxr import Sdf, Usd
+from .commands import EDIT_CUSTOM_TAG_MEMBERS_COMMAND, EDIT_CUSTOM_TAGS_COMMAND
+from .tag_command_spec import TagCommandSpec
 
 
 class CustomTagsCore:
@@ -39,6 +42,28 @@ class CustomTagsCore:
 
         self._context_name = context_name
         self._stage = omni.usd.get_context(self._context_name).get_stage()
+
+    @staticmethod
+    def validate_tag_name(tag_name: str) -> None:
+        """Refuse a name that is empty, is not a USD identifier, or that USD collections reserve.
+
+        Raises:
+            ValueError: If the name cannot name a tag; the message suggests a usable name where there is one.
+        """
+        if not tag_name:
+            raise ValueError("A tag name cannot be empty.")
+        # Sdf, unlike Tf, accepts UTF-8 identifiers, as the tag window's name field does.
+        if not Sdf.Path.IsValidIdentifier(tag_name):
+            suggested_name = Tf.MakeValidIdentifier(f"_{tag_name}" if tag_name[0].isdigit() else tag_name)
+            raise ValueError(
+                f"Tag name '{tag_name}' is not a valid USD identifier. Use letters, digits and underscores only, "
+                f"starting with a letter or underscore — for example '{suggested_name}'."
+            )
+        if Usd.CollectionAPI.IsSchemaPropertyBaseName(tag_name):
+            raise ValueError(
+                f"Tag name '{tag_name}' is not allowed because USD collections reserve it. "
+                f"Use a different name — for example '{tag_name}_tag'."
+            )
 
     @staticmethod
     def get_tag_name(tag_path: Sdf.Path) -> str | None:
@@ -136,12 +161,23 @@ class CustomTagsCore:
             p for collection in Usd.CollectionAPI.GetAllCollections(tags_prim) if (p := collection.GetCollectionPath())
         ]
 
-    def get_prim_tags(self, prim: Usd.Prim) -> list[Sdf.Path]:
+    def get_tag_path(self, tag_name: str) -> Sdf.Path | None:
+        """Find a tag by its exact name on the current stage.
+
+        Args:
+            tag_name: The case-sensitive tag name to find.
+
+        Returns:
+            The collection path, or None when the tag or stage does not exist.
+        """
+        return next((path for path in self.get_all_tags() if self.get_tag_name(path) == tag_name), None)
+
+    def get_prim_tags(self, prim: Usd.Prim | Sdf.Path | str) -> list[Sdf.Path]:
         """
         Get all the tags assigned to a given prim
 
         Args:
-            prim: The prim to get tags for
+            prim: The prim or its path on this core's stage to get tags for.
 
         Returns:
             A list of Prim Paths for the tags (USD Collections) assigned to the prim
@@ -150,6 +186,9 @@ class CustomTagsCore:
 
         if not self._stage:
             return item_tags
+
+        if isinstance(prim, (Sdf.Path, str)):
+            prim = self._stage.GetPrimAtPath(prim)
 
         for tag_path in self.get_all_tags():
             if not self.prim_has_tag(prim, tag_path):
@@ -202,107 +241,222 @@ class CustomTagsCore:
         """
         return any(self.prim_has_tag(prim, tag_path) for tag_path in tag_paths)
 
-    def create_tag(self, tag_name: str, use_undo_group: bool = True):
-        """
-        Create a new tag in the current stage.
-
-        This method will also create the `/CustomTags` prim if it doesn't exist,
+    def create_tag(self, tag_name: str, use_undo_group: bool = True) -> str:
+        """Create a tag with explicit membership in the current stage's root layer.
 
         Args:
-            tag_name: The name of the tag (USD Collection) to create
-            use_undo_group: Whether an undo group should be used or not.
-                            If the method if already part of an undo group, this should be set to False.
+            tag_name: The desired name of the tag.
+            use_undo_group: Whether to group the edit when the caller has not already done so.
+
+        Returns:
+            The created name, including any suffix needed to avoid existing collection properties.
+
+        Raises:
+            ValueError: If the name is empty, is not a USD identifier, or USD collections reserve it.
+            RuntimeError: If Kit cannot create the tag; the Kit log contains the cause.
         """
-        with Usd.EditContext(self._stage, self._stage.GetRootLayer()):
-            with omni.kit.undo.group() if use_undo_group else nullcontext():
-                # If the base prim doesn't already exist, create it
-                path = str(self._get_tags_base_path())
-                prim = self._stage.GetPrimAtPath(path)
-                if not prim.IsValid():
-                    omni.kit.commands.execute(
-                        "CreatePrimCommand",
-                        prim_path=path,
-                        prim_type="Scope",
-                        select_new_prim=False,
-                        context_name=self._context_name,
-                    )
-                # Create the collection
-                _, collection_path = omni.kit.commands.execute(
-                    "CreateCollection",
-                    prim_path=path,
-                    collection_name=tag_name,
-                    usd_context_name=self._context_name,
+        self.validate_tag_name(tag_name)
+        path = str(self._get_tags_base_path())
+        tag_commands = []
+        if not self._stage.GetPrimAtPath(path).IsValid():
+            tag_commands.append(
+                TagCommandSpec(
+                    "CreatePrimCommand",
+                    {
+                        "prim_path": path,
+                        "prim_type": "Scope",
+                        "select_new_prim": False,
+                        "context_name": self._context_name,
+                    },
                 )
-                # Set the expansion rule to not automatically include children
-                Usd.CollectionAPI.GetCollection(self._stage, collection_path).CreateExpansionRuleAttr("explicitOnly")
-
-    def rename_tag(self, tag_path: Sdf.Path | str, new_tag_name: str):
-        """
-        Rename an existing tag (USD Collection)
-
-        Args:
-            tag_path: The existing tag's Prim Path
-            new_tag_name: The new name that should be given to the existing tag
-        """
-        with Usd.EditContext(self._stage, self._stage.GetRootLayer()):
-            omni.kit.commands.execute(
-                "RenameCollection",
-                old_collection_path=str(tag_path),
-                new_collection_name=new_tag_name,
-                usd_context_name=self._context_name,
             )
+        tag_commands.append(
+            TagCommandSpec(
+                "CreateCollection",
+                {"prim_path": path, "collection_name": tag_name, "usd_context_name": self._context_name},
+            )
+        )
+        with omni.kit.undo.group(remove_if_empty=True) if use_undo_group else nullcontext():
+            results = self._execute_tag_commands(tag_commands)
+        created_name = self.get_tag_name(results[-1]) if results is not None else None
+        if created_name is None:
+            raise RuntimeError(f"Could not create tag '{tag_name}'. See the Kit log for the cause.")
+        return created_name
 
-    def delete_tags(self, tag_paths: list[Sdf.Path | str], use_undo_group: bool = True):
-        """
-        Delete some tags available in the current stage
+    def rename_tag(self, tag_path: Sdf.Path | str, new_tag_name: str) -> str:
+        """Rename a tag in the current stage's root layer.
+
+        Other layers retain their collection properties. If they still occupy the old name, Kit's undo can drop the
+        renamed tag without restoring the original tag.
 
         Args:
-            tag_paths: A list of Prim Paths to the tags (USD Collection) to delete
-            use_undo_group: Whether an undo group should be used or not.
-                            If the method if already part of an undo group, this should be set to False.
+            tag_path: The existing tag's collection path.
+            new_tag_name: The desired name of the tag.
+
+        Returns:
+            The new name, including any suffix needed to avoid existing collection properties.
+
+        Raises:
+            ValueError: If the name is empty, is not a USD identifier, or USD collections reserve it.
+            RuntimeError: If Kit cannot rename the tag; the Kit log contains the cause.
         """
-        with Usd.EditContext(self._stage, self._stage.GetRootLayer()):
-            with omni.kit.undo.group() if use_undo_group else nullcontext():
-                for tag_path in tag_paths:
-                    omni.kit.commands.execute(
-                        "DeleteCollection", collection_path=str(tag_path), usd_context_name=self._context_name
+        self.validate_tag_name(new_tag_name)
+        results = self._execute_tag_commands(
+            [
+                TagCommandSpec(
+                    "RenameCollection",
+                    {
+                        "old_collection_path": str(tag_path),
+                        "new_collection_name": new_tag_name,
+                        "usd_context_name": self._context_name,
+                    },
+                )
+            ],
+        )
+        renamed_name = self.get_tag_name(Sdf.Path(results[0])) if results is not None else None
+        if renamed_name is None:
+            raise RuntimeError(f"Could not rename tag '{tag_path}' to '{new_tag_name}'. See the Kit log for the cause.")
+        return renamed_name
+
+    def delete_tags(self, tag_paths: list[Sdf.Path | str], use_undo_group: bool = True) -> bool:
+        """Delete tags from the current stage's root layer.
+
+        Other layers retain their collection opinions, so a stronger layer can keep a tag visible. Kit's undo can
+        restore a numbered name when properties under the original name remain.
+
+        Args:
+            tag_paths: Collection paths of the tags to delete.
+            use_undo_group: Whether to group the edit when the caller has not already done so.
+
+        Returns:
+            True if the edit succeeded or no tags needed deleting; False if Kit's command failed.
+        """
+        if not tag_paths:
+            return True
+        with omni.kit.undo.group(remove_if_empty=True) if use_undo_group else nullcontext():
+            results = self._execute_tag_commands(
+                [
+                    TagCommandSpec(
+                        "DeleteCollection", {"collection_path": str(tag_path), "usd_context_name": self._context_name}
                     )
+                    for tag_path in tag_paths
+                ],
+            )
+        return results is not None
 
-    def add_tag_to_prim(self, prim_path: Sdf.Path | str, tag_path: Sdf.Path | str):
-        """
-        Assign a tag to a given prim
-
-        This will add the prim to the tag's USD Collection
+    def add_tag_to_prim(self, prim_path: Sdf.Path | str, tag_path: Sdf.Path | str) -> None:
+        """Assign a tag to a prim in the current stage's root layer.
 
         Args:
-            prim_path: The prim to assign the tag to
-            tag_path: The Prim Path of the tag to assign
+            prim_path: The prim to assign the tag to.
+            tag_path: The tag's collection path.
         """
-        with Usd.EditContext(self._stage, self._stage.GetRootLayer()):
-            omni.kit.commands.execute(
-                "AddItemToCollection",
-                path_to_add=str(prim_path),
-                collection_path=str(tag_path),
-                usd_context_name=self._context_name,
-            )
+        self.add_prims_to_tag([prim_path], tag_path)
 
-    def remove_tag_from_prim(self, prim_path: Sdf.Path | str, tag_path: Sdf.Path | str):
-        """
-        Unassign a tag from a given prim
-
-        This will remove the prim from the tag's USD Collection
+    def remove_tag_from_prim(self, prim_path: Sdf.Path | str, tag_path: Sdf.Path | str) -> None:
+        """Unassign a tag from a prim in the current stage's root layer.
 
         Args:
-            prim_path: The prim to unassign the tag from
-            tag_path: The Prim Path of the tag to unassign
+            prim_path: The prim to unassign the tag from.
+            tag_path: The tag's collection path.
         """
-        with Usd.EditContext(self._stage, self._stage.GetRootLayer()):
-            omni.kit.commands.execute(
-                "RemoveItemFromCollection",
-                prim_or_prop_path=str(prim_path),
-                collection_path=str(tag_path),
-                usd_context_name=self._context_name,
+        self.remove_prims_from_tag([prim_path], tag_path)
+
+    def add_prims_to_tag(self, prim_paths: list[Sdf.Path | str], tag_path: Sdf.Path | str) -> bool:
+        """Add missing prims to a tag in one undoable root-layer edit.
+
+        Undo restores which prims are members.
+
+        Args:
+            prim_paths: Prim paths to add, ignoring duplicates and existing members.
+            tag_path: The tag's collection path.
+
+        Returns:
+            True if the edit succeeded or no prims needed adding; False if Kit's command failed.
+        """
+        tag_commands = self._get_membership_commands(prim_paths, tag_path, add=True)
+        if not tag_commands:
+            return True
+        return self._execute_tag_commands(tag_commands) is not None
+
+    def remove_prims_from_tag(self, prim_paths: list[Sdf.Path | str], tag_path: Sdf.Path | str) -> bool:
+        """Remove member prims from a tag in one undoable root-layer edit.
+
+        Args:
+            prim_paths: Prim paths to remove, ignoring duplicates and non-members.
+            tag_path: The tag's collection path.
+
+        Returns:
+            True if the edit succeeded or no prims needed removing; False if Kit's command failed.
+        """
+        tag_commands = self._get_membership_commands(prim_paths, tag_path, add=False)
+        if not tag_commands:
+            return True
+        return self._execute_tag_commands(tag_commands) is not None
+
+    def _get_membership_commands(
+        self, prim_paths: list[Sdf.Path | str], tag_path: Sdf.Path | str, *, add: bool
+    ) -> list[TagCommandSpec]:
+        """Build the edit adding effective non-members or removing explicit includes targets, ignoring duplicates.
+
+        On an `explicitOnly` tag of prims, every tag this core creates, `EditCustomTagMembersCommand` writes the target
+        list once per call instead of once per prim. Tags that expand to descendants or include other collections keep
+        Kit's per-prim collection commands, because one write cannot reproduce USD's per-prim rules for them. Missing
+        collection owners fail inside Kit's command execution rather than during membership lookup.
+        """
+        unique_prim_paths = dict.fromkeys(Sdf.Path(path) for path in prim_paths)
+        collection = Usd.CollectionAPI.GetCollection(self._stage, Sdf.Path(tag_path))
+        explicit_only = False
+        if not collection.GetPrim().IsValid():
+            paths_to_change = list(unique_prim_paths)
+        else:
+            explicit_only = collection.GetExpansionRuleAttr().Get() == Usd.Tokens.explicitOnly
+            if add:
+                membership_query = collection.ComputeMembershipQuery()
+                paths_to_change = [path for path in unique_prim_paths if not membership_query.IsPathIncluded(path)]
+            else:
+                current_prims = set(collection.GetIncludesRel().GetTargets())
+                paths_to_change = [path for path in unique_prim_paths if path in current_prims]
+        if (
+            paths_to_change
+            and explicit_only
+            and not any(
+                target.IsPropertyPath()
+                for target in collection.GetIncludesRel().GetTargets() + collection.GetExcludesRel().GetTargets()
             )
+        ):
+            return [
+                TagCommandSpec(
+                    EDIT_CUSTOM_TAG_MEMBERS_COMMAND,
+                    {
+                        "collection_path": str(tag_path),
+                        "prim_paths": [str(path) for path in paths_to_change],
+                        "add": add,
+                        "usd_context_name": self._context_name,
+                    },
+                )
+            ]
+        command_name, path_argument = (
+            ("AddItemToCollection", "path_to_add") if add else ("RemoveItemFromCollection", "prim_or_prop_path")
+        )
+        return [
+            TagCommandSpec(
+                command_name,
+                {
+                    path_argument: str(prim_path),
+                    "collection_path": str(tag_path),
+                    "usd_context_name": self._context_name,
+                },
+            )
+            for prim_path in paths_to_change
+        ]
+
+    def _execute_tag_commands(self, tag_commands: list[TagCommandSpec]) -> list[Any] | None:
+        """Return the inner results, or None after Kit logs and undoes a failed edit."""
+        success, results = omni.kit.commands.execute(
+            EDIT_CUSTOM_TAGS_COMMAND, commands=tag_commands, context_name=self._context_name
+        )
+        return results if success else None
 
     def _get_tags_base_path(self) -> Sdf.Path:
         """

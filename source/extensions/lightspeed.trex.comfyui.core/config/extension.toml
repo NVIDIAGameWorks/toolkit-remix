@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "6.0.1"
+version = "6.1.0"
 authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
 title = "NVIDIA RTX Remix ComfyUI Core"
 description = "ComfyUI Core implementation for NVIDIA RTX Remix AI Tools"
@@ -17,7 +17,7 @@ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit/"
 "lightspeed.events_manager" = {}
 "lightspeed.trex.asset_pipeline.core" = {}
 "lightspeed.trex.asset_replacements.core.shared" = {}
-"lightspeed.trex.texture_replacements.core.shared" = {}
+"lightspeed.trex.material_replacements.core.shared" = {}
 "lightspeed.trex.utils.common" = {}
 "omni.client" = {}
 "omni.flux.asset_importer.core" = {}

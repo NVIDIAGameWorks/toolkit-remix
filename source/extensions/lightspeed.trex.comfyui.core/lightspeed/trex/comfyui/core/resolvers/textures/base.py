@@ -43,9 +43,8 @@ class TextureResolverBase(ValueResolver[pathlib.Path]):
     Concrete texture getters share this per-material resolution and differ only in
     which materials a submission runs against. The ``texture_type`` field selects
     which material input to read and defaults to the canonical diffuse input used
-    by the current workflows. Add a new texture getter by subclassing this base,
-    setting ``name`` and ``label``, and registering it in
-    ``resolvers.textures.TEXTURE_RESOLVER_PLUGINS``.
+    by the current workflows. To add a texture resolver, subclass this base and set ``label``.
+    Register the resolver in ``resolvers.textures.TEXTURE_RESOLVER_PLUGINS``.
     """
 
     remix_types: ClassVar[tuple[RemixType, ...]] = (RemixType.TEXTURE_FILE_PATH,)

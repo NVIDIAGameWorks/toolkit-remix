@@ -15,8 +15,8 @@ API modules for reading material properties defined in MDL (Material Definition 
 
 ## Architecture
 
-`MaterialApiExtension` calls `omni.mdl.neuraylib.ensure_running()` synchronously during startup. Consumers rely on the
-extension dependency to initialize the backend; see the
+`MaterialApiExtension` creates the USD resolver, then calls `omni.mdl.neuraylib.ensure_running()`, synchronously during
+startup. Consumers rely on the extension dependency to initialize the backend; see the
 [MDL startup contract](../../../../docs_dev/architecture/extension-guide.md#mdl-backend-initialization).
 
 `ShaderInfoAPI` reads shader properties, while `PlaceholderAttribute` and `UsdShadePropertyPlaceholder` represent

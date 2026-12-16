@@ -38,7 +38,6 @@ from lightspeed.common.constants import REMIX_CAPTURE_FOLDER as _REMIX_CAPTURE_F
 from lightspeed.layer_manager.core import LayerManagerCore as _LayerManagerCore
 from lightspeed.layer_manager.core import LayerType as _LayerType
 from lightspeed.trex.logic.core.graphs import LogicGraphCore
-from lightspeed.trex.material.core.shared import Setup as _MaterialCore
 from lightspeed.trex.properties_pane.logic.widget import LogicPropertyWidget as _LogicPropertyWidget
 from lightspeed.trex.properties_pane.material.widget import SetupUI as _MaterialPropertiesWidget
 from lightspeed.trex.properties_pane.mesh.widget import SetupUI as _MeshPropertiesWidget
@@ -193,7 +192,6 @@ class AssetReplacementsPane(_WorkspaceWidget):
         self._replacement_core = _AssetReplacementCore(context_name)
         self._layers_core = _AssetReplacementLayersCore(context_name)
         self._layer_manager = _LayerManagerCore(context_name)
-        self._material_core = _MaterialCore(context_name)
 
         self._material_converted_sub = None
 

@@ -188,7 +188,8 @@ def _clear_perspective_camera_session_spec(stage: Usd.Stage) -> bool:
     return _remove_prim_spec(session_layer, PERSPECTIVE_CAMERA_PATH, "perspective camera session spec")
 
 
-def _compute_world_range(stage: Usd.Stage, prim_paths: list[str]) -> Gf.Range3d | None:
+def compute_world_range(stage: Usd.Stage, prim_paths: list[str]) -> Gf.Range3d | None:
+    """Get the world box around what the prims draw, with the purposes the Toolkit frames with, or None if empty."""
     bbox_cache = UsdGeom.BBoxCache(
         Usd.TimeCode.Default(),
         [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy],
@@ -314,7 +315,7 @@ def configure_pseudo_orthographic_perspective_cameras(stage: Usd.Stage, geometry
     if stage is None:
         return []
 
-    world_range = _compute_world_range(stage, geometry_paths)
+    world_range = compute_world_range(stage, geometry_paths)
     if world_range is None:
         carb.log_warn("Can't compute capture bounds for pseudo-orthographic perspective cameras")
         return []

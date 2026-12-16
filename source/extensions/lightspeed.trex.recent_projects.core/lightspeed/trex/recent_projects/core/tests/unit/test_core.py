@@ -225,7 +225,8 @@ class TestRecentProjectsCoreOperations(AsyncTestCase):
         self.assertEqual(list(result.keys())[-1], "/first.usda")
         self.assertEqual(result["/first.usda"]["game"], "Updated")
 
-    async def test_append_truncates_list_to_41_items(self):
+    async def test_append_to_a_full_list_keeps_the_newest_41(self):
+        """A project added to a full recent list is kept, and the oldest entries make room for it."""
         # Arrange
         existing = {f"/proj_{i}.usda": {"game": "G", "capture": "C"} for i in range(45)}
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,7 +238,22 @@ class TestRecentProjectsCoreOperations(AsyncTestCase):
                     result = core.append_path_to_recent_file("/new.usda", "G", "C", save=False)
 
         # Assert
-        self.assertLessEqual(len(result), 41)
+        self.assertEqual(list(result), [f"/proj_{i}.usda" for i in range(5, 45)] + ["/new.usda"])
+
+    async def test_get_recent_projects_with_data_models_with_metadata_that_is_not_text_lists_it_as_unknown(self):
+        """A recent entry whose game or capture is not text is listed with them unknown, not dropped or fatal."""
+        # Arrange
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            project = Path(temporary_directory) / "project.usda"
+            project.write_text("#usda 1.0\n", encoding="utf-8")
+            recent_file = Path(temporary_directory) / "recent_saved_file.json"
+            recent_file.write_text(json.dumps({str(project): {"game": 5, "capture": ["C"]}}), encoding="utf-8")
+            with patch.object(RecentProjectsCore, _RECENT_FILE_ATTR, return_value=str(recent_file)):
+                # Act
+                projects = RecentProjectsCore().get_recent_projects_with_data_models().projects
+
+        # Assert
+        self.assertEqual([(info.path, info.game, info.capture) for info in projects], [(str(project), None, None)])
 
     async def test_remove_existing_path_removes_it(self):
         # Arrange

@@ -5,7 +5,7 @@ Provides REST endpoints for mass validation queue submission and schema progress
 ## Responsibilities
 
 - Register schema-specific queue endpoints and forward updates to the mass validation queue.
-- Describe the JSON request fields used by REST clients and generated MCP tools.
+- Describe the JSON request fields used by REST clients.
 
 ## Non-Responsibilities
 

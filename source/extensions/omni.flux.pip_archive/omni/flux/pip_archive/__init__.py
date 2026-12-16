@@ -29,3 +29,12 @@ if (spec := importlib.util.find_spec("pygit2")) and spec.origin:
     _prebundle = os.path.dirname(os.path.dirname(spec.origin))
     if _prebundle not in sys.path:
         sys.path.append(_prebundle)
+    # pip --target puts console scripts in the prebundle's `bin`. Like a venv's Scripts folder, it goes on PATH for
+    # tools that start them.
+    _bin = os.path.join(_prebundle, "bin")
+    _path = os.environ.get("PATH", "")
+    if _bin not in _path.split(os.pathsep):
+        os.environ["PATH"] = f"{_path}{os.pathsep}{_bin}" if _path else _bin
+    # pydantic-monty runs the first `monty` worker it finds, checking MONTY_BIN before Python's script folders and
+    # PATH. A worker from another Monty install fails every code-mode block or runs a different sandbox, so name ours.
+    os.environ["MONTY_BIN"] = os.path.join(_bin, "monty.exe" if sys.platform == "win32" else "monty")

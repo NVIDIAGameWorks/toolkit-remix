@@ -29,6 +29,23 @@ __all__ = ["MCPCoreExtension", "get_mcp_instance"]
 
 _instance: FastMCP | None = None
 
+# What no tool description says: what the server drives, what "project" means and how the tools fit together. It must
+# hold whether code mode and the routes' auto-save are on or off, since a client reads it once, when it connects.
+_INSTRUCTIONS = """This server controls the running RTX Remix Toolkit, the app for remastering classic DirectX 8 and 9 \
+games with RTX. Its tools read and change the Remix project open in the Toolkit, not the files of a working directory \
+or a code repository.
+
+Every Remix tool is named `remix_<name>`. When the server lists `search`, `get_schema` and `execute`, most `remix_*` \
+tools are not listed: `search` finds them, `get_schema` gives a tool's parameters, and `execute` runs Python that calls \
+them.
+
+"The project" means the Remix project loaded in the Toolkit. Before answering about the project or its scene, check \
+what is loaded with `remix_get_loaded_project`, which fails when no project is open. `remix_get_recent_projects` lists \
+the projects opened recently, and `remix_open_project` opens one by its path.
+
+The running game shows only saved changes. Save them with `remix_save_layer`, unless the `execute` description says \
+changes save on their own."""
+
 
 def get_mcp_instance() -> FastMCP | None:
     """Return the MCP server instance when it has been initialized."""
@@ -83,5 +100,5 @@ class MCPCoreExtension(omni.ext.IExt):
         if _instance is not None:
             return
 
-        _instance = FastMCP("RTX Remix MCP Server")
+        _instance = FastMCP("RTX Remix MCP Server", instructions=_INSTRUCTIONS)
         MCPCore.initialize(_instance)

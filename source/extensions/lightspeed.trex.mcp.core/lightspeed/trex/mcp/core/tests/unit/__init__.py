@@ -15,14 +15,20 @@
 * limitations under the License.
 """
 
+from .test_code_mode import TestCodeMode
 from .test_discovery import TestMCPDiscovery
 from .test_extension import TestMCPCoreExtension
 from .test_mcp import TestMCPCore
 from .test_route_maps import TestCuratedRouteMaps
+from .test_transport import TestTransport
+from .test_visible_set import TestCaptureInstances
 
 __all__ = [
+    "TestCaptureInstances",
+    "TestCodeMode",
     "TestCuratedRouteMaps",
     "TestMCPCore",
     "TestMCPCoreExtension",
     "TestMCPDiscovery",
+    "TestTransport",
 ]

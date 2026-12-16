@@ -1,6 +1,39 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.3.0]
+### Added
+- `get_reference_with_data_model` can also list the references the children of a prim's model hold, as children of the prim, and give each reference's file on disk
+
+## [4.2.0]
+### Added
+- Added `LightsCore.get_instance_light_path`, which gives a new light's path in the instance its parent was given in
+
+### Changed
+- `TexturesResponseModel` returns texture paths as strings
+
+### Fixed
+- Texture reads skip unset inputs and keep unresolved file paths
+
+## [4.1.0]
+### Added
+- Added `Setup.frame_prim_paths_with_data_model`, which frames prims in the viewport as Focus in Viewport does
+- Added `SetSelectionRequestModel`, which takes the prims to select as a list in a request body
+
+## [4.0.0]
+### Added
+- Added `Setup.set_prim_xform`, which sets a prim's transform with the rules of the viewport gizmo and refuses an edit target outside the mod layer, the `Setup.get_xform_with_data_model` and `Setup.set_xform_with_data_model` wrappers, and the `extended_selection` option of `GetPrimsQueryModel`
+
+### Changed
+- `LightsCore` accepts a path in an instance and acts on the same prim in its model, instead of a refusal
+- Renamed `PrimReferencePathParamModel` to `ExistingPrimPathParamModel`, which the reference and transform routes share
+- `AssetReplacementsValidators.is_valid_mesh` takes a `context_name` and accepts a prim in an instance whose model exists
+- `replace_reference_with_data_model` and `append_reference_with_data_model` refuse an edit target outside the mod layer, as `set_prim_xform` does
+
+## [3.5.0]
+### Added
+- Added `LightsCore`, which lists, changes, adds and deletes the lights the game draws, with the values it uses
+
 ## [3.4.5]
 ### Fixed
 - Restored empty source ancestors when undoing layer transfers that prune the last override.

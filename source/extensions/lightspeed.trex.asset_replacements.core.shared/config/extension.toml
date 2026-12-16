@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "3.4.5"
+version = "4.3.0"
 authors =["Damien Bataille <dbataille@nvidia.com>"]
 title = "NVIDIA RTX Remix Asset Replacements extension for the StageCraft"
 description = "Extension that works on asset replacement data for NVIDIA RTX Remix StageCraft App"
@@ -14,6 +14,8 @@ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit/-/tr
 
 [dependencies]
 "lightspeed.common" = {}
+"lightspeed.event.events" = {}
+"lightspeed.events_manager" = {}
 "omni.flux.utils.dialog" = {}
 "lightspeed.layer_manager.core" = {}
 "lightspeed.tool.material.core" = {}

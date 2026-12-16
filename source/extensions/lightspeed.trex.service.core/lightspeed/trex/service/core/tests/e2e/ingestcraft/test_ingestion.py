@@ -22,6 +22,9 @@ from pathlib import Path
 from typing import cast
 
 import carb.settings
+import omni.kit.commands
+import omni.kit.undo
+import omni.usd
 from lightspeed.trex.service.core.routes.ingestcraft import IngestCraftService
 from omni.flux.utils.common.api import send_request
 from omni.flux.utils.common.path_utils import read_metadata
@@ -92,3 +95,47 @@ class TestIngestionService(AsyncTestCase):
                         settings.destroy_item(key)
                     else:
                         settings.set(key, value)
+
+    async def test_ingest_in_this_process_leaves_the_undo_history_unchanged(self):
+        """An ingest run in this process records nothing an undo could later reach, and recording resumes after it."""
+        # Arrange
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            input_path = Path(temporary_directory) / "cube.usda"
+            shutil.copyfile(cast(str, get_test_data("usd/project_example/sources/cube.usda")), input_path)
+            output_path = Path(temporary_directory) / "output" / "cube.usd"
+            service = IngestCraftService()
+            prefix = f"/test{service.prefix}"
+            main.register_router(router=service.router, prefix=prefix)
+            try:
+                # The importer selects what it groups in the default context, which the app always has a stage in.
+                await omni.usd.get_context().new_stage_async()
+                undo_steps = len(omni.kit.undo.get_undo_stack())
+
+                # Act
+                response = cast(
+                    Response,
+                    await send_request(
+                        "POST",
+                        f"{prefix}/mass-validator/queue/model",
+                        raw_response=True,
+                        json={
+                            "executor": 0,
+                            "context_plugin": {
+                                "data": {"input_files": [str(input_path)], "output_directory": str(output_path.parent)}
+                            },
+                        },
+                        timeout=300,
+                    ),
+                )
+                recorded = [entry.name for entry in list(omni.kit.undo.get_undo_stack())[undo_steps:]]
+                omni.kit.commands.execute("CreatePrim", prim_type="Xform", prim_path="/AfterTheIngest")
+                recorded_after = list(omni.kit.undo.get_undo_stack())[undo_steps:]
+            finally:
+                main.deregister_router(router=service.router, prefix=prefix)
+                await omni.usd.get_context().close_stage_async()
+
+            # Assert
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(output_path.is_file())
+            self.assertEqual(recorded, [])
+            self.assertEqual(len(recorded_after), 1)

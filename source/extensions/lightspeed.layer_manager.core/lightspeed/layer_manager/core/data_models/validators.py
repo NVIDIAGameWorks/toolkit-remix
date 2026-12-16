@@ -32,13 +32,16 @@ class LayerManagerValidators:
         """
         Validate that a layer file exists on disk and is typed as a workfile layer.
 
-        Raises ValueError if the file does not exist or its ``lightspeed_layer_type``
+        Raises ValueError if the file does not exist, cannot be read as a layer, or its ``lightspeed_layer_type``
         customLayerData key is not ``LayerType.workfile``.
 
         Returns:
             The unchanged ``layer_id`` on success (Pydantic field_validator contract).
         """
-        layer = Sdf.Layer.FindOrOpen(str(layer_id))
+        try:
+            layer = Sdf.Layer.FindOrOpen(str(layer_id))
+        except Tf.ErrorException as error:
+            raise ValueError(f"The layer cannot be read: {layer_id}") from error
 
         # Make sure the layer is in the currently opened project
         if not layer:
@@ -274,19 +277,29 @@ class LayerManagerValidators:
     @classmethod
     def can_set_edit_target_layer(cls, layer_id: Path, context_name: str):
         """
-        Validate that a sublayer can be set as the active USD edit target.
+        Validate that the mod layer or one of its sublayers can be the active USD edit target.
 
-        Raises ValueError if the layer is of an excluded type (workfile or capture)
-        or has the ``EXCLUDE_EDIT_TARGET`` metadata flag set.
+        Raises ValueError if the layer is outside the mod layer tree, is a sub-mod (a replacement layer other than the
+        mod layer, which ``lightspeed.event.switch_to_replacement`` switches away from) or has the
+        ``EXCLUDE_EDIT_TARGET`` metadata flag set.
 
         Returns:
             The unchanged ``layer_id`` on success (Pydantic field_validator contract).
         """
-        # Make sure the layer is allowed to be set as edit target
-        if cls.__is_layer_excluded(
-            layer_id, [LayerType.workfile, LayerType.capture], context_name=context_name
-        ) or cls.__is_metadata_excluded(layer_id, LayerCustomData.EXCLUDE_EDIT_TARGET):
+        mod_layers = cls.get_layers_of_type(LayerType.replacement, max_results=1, context_name=context_name)
+        layer = Sdf.Layer.FindOrOpen(str(layer_id))
+        if (
+            not mod_layers
+            or layer not in cls.iter_sublayer_tree(mod_layers[0])
+            or cls.__is_metadata_excluded(layer_id, LayerCustomData.EXCLUDE_EDIT_TARGET)
+        ):
             raise ValueError(f"Setting the sublayer as edit target is not allowed: {layer_id}")
+        # The first replacement layer is the mod layer: any other one is a sub-mod
+        if (
+            layer != mod_layers[0]
+            and layer.customLayerData.get(LayerTypeKeys.layer_type.value) == LayerType.replacement.value
+        ):
+            raise ValueError(f"Setting a sub-mod as edit target is not allowed: {layer_id}")
 
         return layer_id
 

@@ -26,6 +26,8 @@ import omni.kit.widget.toolbar as _toolbar_module
 import omni.ui as ui
 import omni.usd
 from carb.eventdispatcher import get_eventdispatcher
+from lightspeed.common.constants import GlobalEventNames
+from lightspeed.events_manager import get_instance as _get_event_manager_instance
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
 from lightspeed.trex.contexts.setup import Contexts as _TrexContext
 from lightspeed.trex.viewports.shared.widget import create_instance as _create_viewport_instance
@@ -46,6 +48,7 @@ WINDOW_WIDTH = 1436
 
 _CONTEXT_NAME = "TestSharedViewportContextA"
 _CONTEXT_2_NAME = "TestSharedViewportContextB"
+_FRAMED_INSTANCE_PATH = "/RootNode/instances/inst_CED45075A077A49A_0"
 
 
 class TestSharedViewportWidget(OmniUiTest):
@@ -424,6 +427,46 @@ class TestSharedViewportWidget(OmniUiTest):
                 self.fail("Mouse-wheel zoom did not update the active viewport camera")
         finally:
             await self.__destroy(window, widgets)
+
+    async def test_frame_prims_request_with_live_viewport_centers_camera_and_reports_framed(self):
+        """Frame an instance through Focus in Viewport's event, and report that the viewport framed it."""
+        # Build a real viewport on the project so a frame request reaches it as Stage Manager's Focus in Viewport does.
+        window, widget = await self.__setup_single_widget()
+        try:
+            await self.__wait_widget_stage_loading(widget)
+            viewport_api = widget.viewport_api
+            stage = omni.usd.get_context(_CONTEXT_NAME).get_stage()
+            instance = stage.GetPrimAtPath(_FRAMED_INSTANCE_PATH)
+            self.assertTrue(instance.IsValid())
+            bound_center = (
+                UsdGeom.BBoxCache(viewport_api.time, [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+                .ComputeWorldBound(instance)
+                .ComputeAlignedRange()
+                .GetMidpoint()
+            )
+
+            def center_in_camera_space():
+                camera = stage.GetPrimAtPath(viewport_api.camera_path)
+                world_to_camera = UsdGeom.Xformable(camera).ComputeLocalToWorldTransform(viewport_api.time).GetInverse()
+                return world_to_camera.Transform(bound_center)
+
+            # The camera starts off the instance, so a centered view afterwards comes from the frame request.
+            start = center_in_camera_space()
+            self.assertGreater(abs(start[0]) + abs(start[1]), 1.0)
+
+            # Ask for the instance through the global event that Focus in Viewport fires.
+            framed = _get_event_manager_instance().call_global_custom_event(
+                GlobalEventNames.VIEWPORT_FRAME_PRIMS_REQUEST.value, [_FRAMED_INSTANCE_PATH], _CONTEXT_NAME
+            )
+
+            # The viewport reports the frame, and its camera now looks straight at the instance's center.
+            self.assertEqual([True], framed)
+            center = center_in_camera_space()
+            self.assertLess(center[2], 0.0)
+            # The center's offset from the view axis, as the tangent of its angle, on both screen axes.
+            self.assertLess(max(abs(center[0]), abs(center[1])) / -center[2], 1e-3)
+        finally:
+            await self.__destroy(window, [widget])
 
     async def test_mouse_wheel_does_not_zoom_while_regular_key_is_held(self):
         # Build a real viewport so keyboard and wheel events go through the same delegate wiring as a user session.

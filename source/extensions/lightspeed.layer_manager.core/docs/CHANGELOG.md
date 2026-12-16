@@ -1,6 +1,23 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.0.0]
+### Changed
+- Only the mod layer and its sublayers can become the edit target through the REST route's request model
+
+## [3.4.1]
+### Changed
+- `can_set_edit_target_layer` refuses a sub-mod, which `lightspeed.event.switch_to_replacement` switches away from, so `PUT /stagecraft/layers/target` no longer answers OK for a target it does not keep
+
+## [3.4.0]
+### Added
+- Added `LayerManagerCore.require_replacement_edit_target()`, which refuses an edit target outside the mod layer and its sublayers
+
+## [3.3.4]
+### Fixed
+- Fixed listing the layer stack with no project open: it raises a `ValueError` saying no project is open
+- Fixed validating a project file that cannot be read as a layer: it raises a `ValueError` instead of a USD error
+
 ## [3.3.3]
 ### Changed
 - Point REST routing documentation at `lightspeed.trex.service.core`, which now serves the project and layer routes

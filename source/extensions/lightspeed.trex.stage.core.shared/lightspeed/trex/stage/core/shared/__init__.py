@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
-from .setup import Setup
+from .cancellation import outlast_cancellation
+from .setup import Setup, UndoHistoryHeldError
 
-__all__ = ["Setup"]
+__all__ = ["Setup", "UndoHistoryHeldError", "outlast_cancellation"]

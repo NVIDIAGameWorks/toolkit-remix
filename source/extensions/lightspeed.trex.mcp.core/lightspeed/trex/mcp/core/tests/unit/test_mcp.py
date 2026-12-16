@@ -21,16 +21,16 @@ import asyncio
 import contextlib
 import os
 import socket
-from copy import deepcopy
 from pathlib import Path as FilePath
 from unittest import mock
 
 import omni.kit.test
-from fastapi import FastAPI, Path, Query
 from fastmcp import FastMCP
-from pydantic import BaseModel, Field
 
 from lightspeed.trex.mcp.core import mcp as mcp_module
+
+# A REST app without routes: these tests start the server, so its tools do not matter.
+_EMPTY_APP = mock.Mock(**{"openapi.return_value": {"paths": {}}})
 
 
 class TestMCPCore(omni.kit.test.AsyncTestCase):
@@ -78,71 +78,11 @@ class TestMCPCore(omni.kit.test.AsyncTestCase):
         rest_api_mcp = mock.Mock()
         with (
             mock.patch.object(mcp_module.carb.settings, "get_settings", return_value=settings),
-            mock.patch.object(mcp_module.main, "get_app", return_value=mock.Mock()),
+            mock.patch.object(mcp_module.main, "get_app", return_value=_EMPTY_APP),
             mock.patch.object(mcp_module.FastMCP, "from_fastapi", return_value=rest_api_mcp),
             mock.patch.object(mcp_module.MCPCore, "_run_mcp_server", run_mcp_server_mock),
         ):
             await mcp_module.MCPCore._initialize_async(mcp, host, port, allow_range, "warning", transport)
-
-    async def test_describe_tool_adds_body_and_response_guidance_without_input_prose(self) -> None:
-        """Extend authored guidance with the body description and responses, leaving schemas untouched."""
-
-        # Arrange
-        class ModelUpdate(BaseModel):
-            """Describe the model replacement request."""
-
-            title: str = Field(description="Replacement model title.")
-
-        authored = (
-            "Replace the model.\n\n**Path Parameters:** Keep this authored path guidance."
-            "\n\n**Query Parameters:** Keep this authored query guidance."
-            "\n\n**Request Properties:** Keep this authored body guidance."
-            "\n\n**Responses:** Keep this authored response guidance."
-        )
-        app = FastAPI()
-
-        @app.post(
-            "/stagecraft/models/{model_id}",
-            operation_id="update_model",
-            description=authored,
-            openapi_extra={"requestBody": {"description": "Load the capture before replacing its model."}},
-        )
-        async def update_model(
-            payload: ModelUpdate,
-            model_id: str = Path(..., description="Model prim path."),
-            overwrite: bool = Query(False, description="Replace an existing model."),
-        ) -> ModelUpdate:
-            """Return the requested model for this isolated conversion fixture."""
-            del model_id, overwrite
-            return payload
-
-        @app.get("/health", operation_id="health")
-        async def health() -> dict:
-            """Return health without exposing an MCP tool."""
-            return {"ready": True}
-
-        plain = FastMCP.from_fastapi(app, route_maps=mcp_module._CURATED_ROUTE_MAPS)
-        parameters_before = (await plain.get_tool("update_model")).parameters
-        spec_before = deepcopy(app.openapi())
-
-        # Act
-        described = FastMCP.from_fastapi(
-            app, route_maps=mcp_module._CURATED_ROUTE_MAPS, mcp_component_fn=mcp_module._describe_tool
-        )
-
-        # Assert
-        tools = {tool.name: tool for tool in await described.list_tools()}
-        description = tools["update_model"].description
-        self.assertEqual(set(tools), {"update_model"})
-        self.assertTrue(description.startswith(authored))
-        for heading in ("**Path Parameters:**", "**Query Parameters:**", "**Request Properties:**"):
-            self.assertEqual(description.count(heading), 1)
-        self.assertIn("Load the capture before replacing its model. (Required)", description)
-        self.assertIn("Replacement model title.", description.rsplit("**Responses:**", 1)[1])
-        self.assertEqual(tools["update_model"].parameters, parameters_before)
-        self.assertIn("title", parameters_before["properties"])
-        self.assertIn("title", parameters_before["required"])
-        self.assertEqual(app.openapi(), spec_before)
 
     async def test_initialize_when_bind_retry_changes_port_warns_with_discoverable_endpoint(self) -> None:
         """Publish the retry endpoint after the requested port fails to bind."""
@@ -235,7 +175,7 @@ class TestMCPCore(omni.kit.test.AsyncTestCase):
             with (
                 mock.patch.object(mcp_module, "_FALLBACK_PORT_RANGE", [retry_port]),
                 mock.patch.object(mcp_module.carb.settings, "get_settings", return_value=settings),
-                mock.patch.object(mcp_module.main, "get_app", return_value=mock.Mock()),
+                mock.patch.object(mcp_module.main, "get_app", return_value=_EMPTY_APP),
                 mock.patch.object(mcp_module.FastMCP, "from_fastapi", return_value=FastMCP("Empty REST API")),
                 mock.patch.object(mcp_module, "_ServiceReadyServer", side_effect=create_server),
                 mock.patch.object(mcp_module.carb, "log_info") as log_info_mock,
@@ -255,7 +195,13 @@ class TestMCPCore(omni.kit.test.AsyncTestCase):
 
             # Assert
             self.assertFalse(initialize_task.done(), "Expected the same FastMCP server to be running on the retry port")
-            settings.set.assert_called_once_with("/exts/lightspeed.trex.mcp.core/port", retry_port)
+            self.assertEqual(
+                settings.set.call_args_list,
+                [
+                    mock.call("/exts/lightspeed.trex.mcp.core/port", retry_port),
+                    mock.call("/exts/lightspeed.trex.mcp.core/endpoint", f"http://{host}:{retry_port}/mcp/"),
+                ],
+            )
             log_info_mock.assert_any_call(f"SERVICE_READY service=mcp host={host} port={retry_port}")
             self._publish_manifest.assert_called_once()
             manifest = self._publish_manifest.call_args.args[0]
@@ -427,6 +373,7 @@ class TestMCPCore(omni.kit.test.AsyncTestCase):
                         "pid": os.getpid(),
                     }
                 )
+                settings.set.assert_called_once_with(mcp_module._ENDPOINT_SETTING_PATH, endpoint)
 
     async def test_startup_when_not_listening_does_not_publish_manifest(self) -> None:
         """Avoid advertising a server whose startup did not complete."""
@@ -458,6 +405,33 @@ class TestMCPCore(omni.kit.test.AsyncTestCase):
         self.assertFalse(server.should_exit)
         log_warn.assert_called_once()
         log_info.assert_called_once_with("SERVICE_READY service=mcp host=127.0.0.1 port=18014")
+
+    async def test_remove_discovery_manifest_after_reload_keeps_newer_endpoint(self) -> None:
+        """Clear the endpoint once, so the late cleanup of an old server keeps the endpoint of its replacement."""
+        # Arrange
+        server = mcp_module._ServiceReadyServer(mock.Mock(), "127.0.0.1", 18014)
+        server.started = True
+        settings = mock.Mock()
+        settings.get.return_value = "127.0.0.1"
+        settings.get_as_int.return_value = 8099
+        with (
+            mock.patch.object(mcp_module.uvicorn.Server, "startup", new_callable=mock.AsyncMock),
+            mock.patch.object(mcp_module.carb.settings, "get_settings", return_value=settings),
+        ):
+            await server.startup()
+            server.remove_discovery_manifest()
+
+            # Act
+            server.remove_discovery_manifest()
+
+        # Assert
+        self.assertEqual(
+            settings.set.call_args_list,
+            [
+                mock.call(mcp_module._ENDPOINT_SETTING_PATH, "http://127.0.0.1:18014/mcp/"),
+                mock.call(mcp_module._ENDPOINT_SETTING_PATH, ""),
+            ],
+        )
 
     async def test_shutdown_with_active_client_closes_connection_and_settles_server(self) -> None:
         """Close active clients before completing MCP server shutdown."""

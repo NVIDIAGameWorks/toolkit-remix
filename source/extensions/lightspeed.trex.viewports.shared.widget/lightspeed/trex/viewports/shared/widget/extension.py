@@ -192,11 +192,18 @@ class TrexViewportSharedExtension(omni.ext.IExt):
             frame_active_viewport,
         )
 
-    def _on_frame_prims_requested(self, paths: list[str], context_name: str) -> None:
-        """Frame paths in the viewport that owns the requested USD context."""
+    def _on_frame_prims_requested(self, paths: list[str], context_name: str) -> bool | None:
+        """Frame paths in the viewport that owns the requested USD context.
+
+        Returns:
+            None when no viewport shows that context, as in the window before its Modding tab opens or on a sidebar
+            tab without the viewport, such as the Home page; otherwise whether the viewport was framed, also when
+            another tab of its dock, such as the Logic Graph, is in front of it.
+        """
         viewport = get_instance(context_name)
-        if viewport:
-            viewport.frame_viewport_selection(paths)
+        if not viewport or not viewport.window_visible:
+            return None
+        return viewport.frame_viewport_selection(paths)
 
     def on_shutdown(self):
         carb.log_info("[lightspeed.trex.viewports.shared.widget] Shutdown")

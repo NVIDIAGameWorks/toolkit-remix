@@ -1,6 +1,14 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [2.4.1]
+### Changed
+- Moved the material override and conversion actions, unchanged, to `MaterialReplacementsCore` in `lightspeed.trex.material_replacements.core.shared`, which the menu calls
+- Material discovery uses `MaterialReplacementsCore` instead of the removed `lightspeed.trex.material.core.shared`
+
+### Removed
+- Removed `SetupUI._has_material_override()`; the menu uses `MaterialReplacementsCore.has_material_override()`.
+
 ## [2.4.0]
 ### Added
 - Exposed material property rows for bulk override transfers from the Properties pane.

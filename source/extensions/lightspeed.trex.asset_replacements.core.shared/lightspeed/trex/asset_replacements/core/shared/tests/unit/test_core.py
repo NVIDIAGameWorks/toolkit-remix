@@ -16,17 +16,20 @@
 """
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, call, patch
 
-import omni.kit.commands
 import omni.kit.clipboard
+import omni.kit.commands
 import omni.kit.undo
 import omni.usd
+from lightspeed.common.constants import GlobalEventNames
 from lightspeed.trex.asset_replacements.core.shared import Setup as _AssetReplacementsCore
 from lightspeed.trex.asset_replacements.core.shared import setup
 from lightspeed.trex.asset_replacements.core.shared import usd_copier as _usd_copier
+from lightspeed.trex.asset_replacements.core.shared.data_models import FramePrimsRequestModel
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import open_stage
@@ -511,6 +514,55 @@ class TestAssetReplacementsCore(AsyncTestCase):
             )
             self.assertEqual([capture_layer], [spec.layer for spec in texture_prim.GetPrimStack()])
             is_layer_from_capture_mock.assert_called_once_with(capture_layer.realPath)
+
+    async def test_get_textures_from_material_path_skips_unset_inputs_and_keeps_missing_files(self):
+        """Read no texture from an unset input, and a missing file as the path its layer names."""
+        # Arrange
+        shader = UsdShade.Shader.Define(self.stage, "/RootNode/Looks/TestMaterial/Shader")
+        shader.CreateInput("diffuse_texture", Sdf.ValueTypeNames.Asset)
+        shader.CreateInput("normalmap_texture", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath("./missing_normal.dds"))
+        missing_file = Sdf.ComputeAssetPathRelativeToLayer(
+            self.stage.GetEditTarget().GetLayer(), "./missing_normal.dds"
+        )
+
+        # Act
+        textures = self.core.get_textures_from_material_path(str(shader.GetPath()), None)
+
+        # Assert
+        self.assertEqual([(f"{shader.GetPath()}.inputs:normalmap_texture", missing_file)], textures)
+
+    async def test_frame_prim_paths_with_data_model_reports_why_nothing_was_framed(self):
+        """Frame through the Focus in Viewport event in the core's own context, and say why nothing was framed."""
+        # The route validates the paths; the core forwards them, in order, with its own USD context.
+        prim_paths = ["/RootNode/instances/inst_B_0", "/RootNode/instances/inst_A_0"]
+        body = FramePrimsRequestModel.model_construct(prim_paths=prim_paths)
+        core = _AssetReplacementsCore.__new__(_AssetReplacementsCore)
+        core._context_name = "texturecraft"
+        test_cases = [
+            # (title, the viewports' answers, the expected error)
+            ("headless", [], (ValueError, "no viewport shows the project")),
+            ("window without a viewport", [None], (ValueError, "no viewport shows the project")),
+            ("camera that cannot move", [None, False], (RuntimeError, "could not move its camera")),
+            ("framed", [None, True], None),
+        ]
+
+        for title, answers, error in test_cases:
+            with self.subTest(title=title):
+                # Arrange
+                event_manager = MagicMock()
+                event_manager.call_global_custom_event.return_value = answers
+
+                # Act
+                with (
+                    patch.object(setup, "_get_event_manager_instance", return_value=event_manager),
+                    nullcontext() if error is None else self.assertRaisesRegex(*error),
+                ):
+                    core.frame_prim_paths_with_data_model(body)
+
+                # Assert
+                event_manager.call_global_custom_event.assert_called_once_with(
+                    GlobalEventNames.VIEWPORT_FRAME_PRIMS_REQUEST.value, prim_paths, "texturecraft"
+                )
 
     async def test_filter_transformable(self):
         # setup

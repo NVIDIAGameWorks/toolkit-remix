@@ -20,6 +20,7 @@ from pathlib import Path
 import omni.kit.usd.layers as _layers
 import omni.usd
 from omni.flux.utils.common.api import send_request
+from omni.flux.utils.tests.context_managers import open_test_project
 from omni.flux.utils.widget.resources import get_test_data
 from omni.kit.test import AsyncTestCase
 from omni.kit.test_suite.helpers import open_stage
@@ -164,6 +165,20 @@ class TestLayerManagerService(AsyncTestCase):
             ).lower(),
         )
 
+    async def test_get_layers_without_a_project_is_refused(self):
+        """Listing layers with no project open is refused with the reason, with or without a layer type filter."""
+        # Arrange
+        await self.context.close_stage_async()
+
+        for query in ("", "?layer_types=replacement"):
+            with self.subTest(title=query or "no filter"):
+                # Act
+                response = await send_request("GET", f"{self.service.prefix}/{query}", raw_response=True)
+
+                # Assert
+                self.assertEqual(response.status_code, 422, msg=response.text)
+                self.assertIn("No project is open", response.text)
+
     async def test_get_sublayers_returns_layer_sublayers(self):
         # Arrange
         project_dir = Path(get_test_data("usd/project_example"))
@@ -298,6 +313,24 @@ class TestLayerManagerService(AsyncTestCase):
 
         # Assert
         self.assertEqual(str(response).lower(), str({"layer_id": str(expected_target)}).lower())
+
+    async def test_set_edit_target_refuses_a_project_layer_outside_the_mod(self):
+        """Keep a project layer outside the mod from becoming the authoring layer."""
+        # A copy of the project: the test adds a sublayer to its root layer.
+        async with open_test_project("usd/project_example/combined.usda", context_name=""):
+            stage = self.context.get_stage()
+            outside = Sdf.Layer.CreateAnonymous("outside-mod.usda")
+            stage.GetRootLayer().subLayerPaths.insert(0, outside.identifier)
+            before = stage.GetEditTarget().GetLayer()
+
+            # Being in the project is insufficient: the game only reads replacement layers.
+            response = await send_request(
+                "PUT", f"{self.service.prefix}/target/{outside.identifier}", raw_response=True
+            )
+
+            self.assertEqual(422, response.status_code, msg=response.text)
+            self.assertIn("Setting the sublayer as edit target is not allowed", response.text)
+            self.assertEqual(before, stage.GetEditTarget().GetLayer())
 
     async def test_layer_manipulations_should_work_as_expected(self):
         stage = self.context.get_stage()

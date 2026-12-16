@@ -15,16 +15,26 @@
 * limitations under the License.
 """
 
+from .unit.test_code_mode import TestCodeMode
+from .e2e.test_code_mode import TestCodeModeOnRemixTools
 from .unit.test_discovery import TestMCPDiscovery
 from .unit.test_extension import TestMCPCoreExtension
 from .unit.test_mcp import TestMCPCore
 from .e2e.test_manifest import TestMCPManifest
+from .e2e.test_visible_set import TestGetMeshesInView
 from .unit.test_route_maps import TestCuratedRouteMaps
+from .unit.test_transport import TestTransport
+from .unit.test_visible_set import TestCaptureInstances
 
 __all__ = [
+    "TestCaptureInstances",
+    "TestCodeMode",
+    "TestCodeModeOnRemixTools",
     "TestCuratedRouteMaps",
+    "TestGetMeshesInView",
     "TestMCPCore",
     "TestMCPCoreExtension",
     "TestMCPDiscovery",
     "TestMCPManifest",
+    "TestTransport",
 ]

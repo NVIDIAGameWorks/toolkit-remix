@@ -17,17 +17,33 @@
 
 from .e2e.ingestcraft.test_ingestion import TestIngestionService
 from .e2e.stagecraft.test_assets import TestAssetReplacementsService
+from .e2e.stagecraft.test_comfyui import TestComfyUIService
+from .e2e.stagecraft.test_import import TestImportService
+from .e2e.stagecraft.test_jobs import TestJobsService
 from .e2e.stagecraft.test_layers import TestLayerManagerService
+from .e2e.stagecraft.test_lights import TestLightsService
+from .e2e.stagecraft.test_materials import TestMaterialsService
 from .e2e.stagecraft.test_project import TestProjectManagerService
+from .e2e.stagecraft.test_saving import TestAutoSaveAfterEdits
+from .e2e.stagecraft.test_stage import TestStageService
+from .e2e.stagecraft.test_tags import TestTagsService
 from .e2e.stagecraft.test_textures import TestTextureReplacementsService
 from .unit.test_service import TestInstantiateServices, TestRoutesPackage
 
 __all__ = [
     "TestAssetReplacementsService",
+    "TestAutoSaveAfterEdits",
+    "TestComfyUIService",
+    "TestImportService",
     "TestIngestionService",
     "TestInstantiateServices",
+    "TestJobsService",
     "TestLayerManagerService",
+    "TestLightsService",
+    "TestMaterialsService",
     "TestProjectManagerService",
     "TestRoutesPackage",
+    "TestStageService",
+    "TestTagsService",
     "TestTextureReplacementsService",
 ]

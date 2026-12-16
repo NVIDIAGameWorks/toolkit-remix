@@ -435,8 +435,10 @@ class JobScheduler:
         Args:
             job_id: Job whose execution should stop.
         """
+        if not self.interface.is_cancel_requested(job_id):
+            return
         task = self._active.get(job_id)
-        if task is not None:
+        if task is not None and not task.cancelling():
             task.cancel()
 
     def _on_job_finished(self, job_id: uuid.UUID, task: asyncio.Task[None]) -> None:

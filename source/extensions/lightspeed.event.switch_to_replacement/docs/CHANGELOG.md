@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.7]
+### Fixed
+- Fixed the tracebacks logged when the mod layer is muted: the edit target stays where it is instead of switching to the muted mod layer
+
 ## [1.3.6]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).

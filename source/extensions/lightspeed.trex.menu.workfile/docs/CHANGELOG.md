@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.7.0]
+### Added
+- Added the `Add-Ons` menu with one entry for each add-on: Agentic Remix and the ACE Mod Kit. Each entry opens the Add-Ons window, which shows the state of each add-on, links to its setup page, and copies a starter prompt filled from the open project
+
 ## [1.6.0]
 ### Changed
 - Replaced the deprecated app-ready event subscription and menu callbacks with Events 2.0 and actions.

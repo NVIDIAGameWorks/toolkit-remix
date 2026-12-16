@@ -1,5 +1,5 @@
 [package]
-version = "1.7.0"
+version = "1.7.1"
 authors = ["Pierre-Olivier Trottier <ptrottier@nvidia.com>"]
 title = "RTX Remix Asset Pipeline Steps"
 description = "Concrete pipeline steps for RTX Remix asset processing (normal conversion, DDS, metadata)"
@@ -16,6 +16,7 @@ repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit/"
 "lightspeed.layer_manager.core" = {}
 "lightspeed.trex.asset_replacements.core.shared" = {}
 "lightspeed.trex.commands" = {}
+"lightspeed.trex.stage.core.shared" = {}
 "omni.client" = {}
 "omni.usd" = {}
 "omni.kit.usd.layers" = {}

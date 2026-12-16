@@ -114,7 +114,14 @@ class LayerManagerCore:
         self.__context.close_stage()
 
     def get_layer_stack_with_data_models(self, query: GetLayersQueryModel) -> LayerStackResponseModel:
+        """The layer tree of the open project, or its layers of the given types.
+
+        Raises:
+            ValueError: No project is open.
+        """
         stage = self.__context.get_stage()
+        if not stage:
+            raise ValueError("No project is open. Open a project before listing its layers.")
         if query.layer_types is not None:
             layers_dict = {}
             for layer_type in query.layer_types:
@@ -675,6 +682,31 @@ class LayerManagerCore:
             pending = new_layers
 
         return sub_layers
+
+    def require_replacement_edit_target(self) -> None:
+        """
+        Check that edits reach the game: the edit target must be the mod layer or one of its sublayers.
+
+        Raises:
+            ValueError: The edit target is another layer; the message names the mod layer and how to fix it.
+        """
+        edit_target = self.get_edit_target()
+        if edit_target in self.get_replacement_layers():
+            return
+        mod_layer = self.get_layer_of_type(LayerType.replacement)
+        if mod_layer is None:
+            raise ValueError(
+                f"The edit target, {edit_target.identifier}, is not a layer the game reads, and the project has no mod "
+                "layer."
+            )
+        if omni.usd.is_layer_locked(self.__context, mod_layer.identifier):
+            remedy = "The mod layer is locked: unlock it, then make it the edit target."
+        else:
+            remedy = "Make the mod layer, or one of its sublayers, the edit target first."
+        raise ValueError(
+            f"The edit target, {edit_target.identifier}, is not the mod layer, {mod_layer.identifier}, or one of its "
+            f"sublayers, which the game reads. {remedy}"
+        )
 
     def get_valid_transfer_target_layers(self) -> Iterator[Sdf.Layer]:
         """

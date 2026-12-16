@@ -1,6 +1,11 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.30.0]
+### Added
+- Added the `AddOnBadgeBuiltIn`, `AddOnBadgeInstalled`, and `AddOnBadgeAvailable` styles for the Add-Ons window status badges.
+- Added the `Monospace` label style, which uses the JetBrains Mono font of the default resources extension.
+
 ## [1.29.1]
 ### Fixed
 - Styled color-picker SVG handles, Current preview borders, and native Rectangle swatches with the application palette while retaining Kit ColorWidget styles for Gradient controls.

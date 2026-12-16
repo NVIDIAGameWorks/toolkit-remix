@@ -46,7 +46,7 @@ from pxr import Sdf, Usd, UsdGeom
 from ... import apply_handler as apply_handler_module
 from ... import job as job_module
 from ...apply_handler import ComfyUIAssetApplyHandler, ComfyUITextureApplyHandler
-from ...connection import set_connected_endpoint
+from ...connection import grant_submission_endpoint, set_connected_endpoint
 from ...enums import MeshReferenceSelection, OutputApplyBehavior, RemixType
 from ...job import ComfyUIAssetJob, ComfyUIJob, ViewerRenderedInputError
 from ...models import (
@@ -242,6 +242,28 @@ class TestComfyUIJob(AsyncTestCase):
             "This job is waiting for http://comfy-a:8188. The current connection is http://comfy-b:8188. "
             "Connect to the original server or use Change Server for this job.",
         )
+
+    async def test_accepted_request_releases_waiting_jobs_for_its_server_until_disconnect(self):
+        """A job saved before a restart starts after a new accepted request on its server."""
+        # Arrange
+        waiting = ComfyUIJob(context_name="texturecraft", scheme="http", host="comfy-a", port=8188)
+        other_server = ComfyUIJob(context_name="texturecraft", scheme="http", host="comfy-b", port=8188)
+        other_context = ComfyUIJob(context_name="other", scheme="http", host="comfy-a", port=8188)
+        blocked_before = waiting.get_schedule_block_reason()
+
+        # Act
+        grant_submission_endpoint("texturecraft", ("http", "comfy-a", 8188), MagicMock())
+        released = waiting.get_schedule_block_reason()
+        other_server_reason = other_server.get_schedule_block_reason()
+        other_context_reason = other_context.get_schedule_block_reason()
+        set_connected_endpoint("texturecraft", None)
+
+        # Assert
+        self.assertEqual(blocked_before, "Connect to the ComfyUI server at http://comfy-a:8188 to run this job.")
+        self.assertIsNone(released)
+        self.assertIsNotNone(other_server_reason)
+        self.assertIsNotNone(other_context_reason)
+        self.assertIsNotNone(waiting.get_schedule_block_reason())
 
     async def test_execute_returns_only_texture_optimization_request(self):
         """Execution returns every declared file through one exact output port."""
@@ -1382,7 +1404,7 @@ class TestComfyUIJob(AsyncTestCase):
             patch.object(reference_apply_module, "capture_metadata_receipt", return_value=rollback_receipt),
             patch.object(reference_apply_module, "_write_output_metadata", AsyncMock()),
             patch.object(reference_apply_module, "revert_metadata", revert),
-            patch.object(apply_handler_module, "TextureReplacementsCore", return_value=replacements),
+            patch.object(apply_handler_module, "MaterialReplacementsCore", return_value=replacements),
         ):
             # Act
             with self.assertRaises(ApplyExecutionError) as error_context:
@@ -1560,7 +1582,7 @@ class TestComfyUIAssetApplyHandler(AsyncTestCase):
                 reference_apply_module, "revert_metadata", side_effect=[OSError("second sidecar is locked"), None]
             ) as revert_metadata,
             patch.object(reference_apply_module.omni.kit.commands, "execute") as execute,
-            patch.object(apply_handler_module, "TextureReplacementsCore") as replacements,
+            patch.object(apply_handler_module, "MaterialReplacementsCore") as replacements,
         ):
             # Act
             with self.assertRaises(ApplyExecutionError) as error_context:
@@ -1591,7 +1613,7 @@ class TestComfyUIAssetApplyHandler(AsyncTestCase):
             patch.object(reference_apply_module, "capture_metadata_receipt", return_value=rollback),
             patch.object(reference_apply_module, "revert_metadata") as revert_metadata,
             patch.object(reference_apply_module.omni.kit.commands, "execute") as execute,
-            patch.object(apply_handler_module, "TextureReplacementsCore") as replacements,
+            patch.object(apply_handler_module, "MaterialReplacementsCore") as replacements,
         ):
             # Act
             with self.assertRaises(ApplyExecutionError) as error_context:

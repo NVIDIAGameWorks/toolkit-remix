@@ -62,9 +62,14 @@ responses have the `Deprecation: true` header. In Swagger UI, expand **Responses
 **Successful Response**. The dropdown lists the available versions for that endpoint. These rules do not apply to the
 built-in `omni.services` endpoints, which use plain JSON.
 
-A new version can use a different path, for example to change the request model. Each path then uses its own latest
-version. If you request a version that only another path implements, the API returns HTTP 406 with that path.
-In Swagger UI, the older path shows as deprecated, and its description gives the path of the latest version.
+A new version can use a different path or operation ID. It can also replace more than one endpoint.
+Each path uses the latest version available on that path. If the requested version uses a different path,
+the API returns HTTP 406 and gives that path. In Swagger UI, the description of the deprecated operation gives
+the latest path. The deprecated operation ID ends with its version, for example `_v1_0`.
+
+For example, version `2.0` of `POST /stagecraft/assets/import` replaces the model and material queue operations.
+See [Appending an asset in the RTX Remix Toolkit from Blender](../tutorials/tutorial-restapi.md#appending-an-asset-in-the-rtx-remix-toolkit-from-blender)
+for the request and the job status checks.
 
 ## Testing the Endpoints
 

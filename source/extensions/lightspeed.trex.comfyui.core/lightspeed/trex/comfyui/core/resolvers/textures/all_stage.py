@@ -40,6 +40,7 @@ class AllStageTexturesResolver(TextureResolverBase, StageExpandingResolver):
     """
 
     label: ClassVar[str] = "All Textures"
+    description: ClassVar[str] = "Read the path of the specified texture from each matching material in the stage."
     introducing_layer: IntroducingLayer = IntroducingLayer.CAPTURE
 
     @property

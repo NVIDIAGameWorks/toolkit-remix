@@ -62,17 +62,5 @@ class TextureTypes(Enum):
         return v
 
 
-class TextureTypeNames(Enum):
-    DIFFUSE = TextureTypes.DIFFUSE.name
-    ROUGHNESS = TextureTypes.ROUGHNESS.name
-    ANISOTROPY = TextureTypes.ANISOTROPY.name
-    METALLIC = TextureTypes.METALLIC.name
-    EMISSIVE = TextureTypes.EMISSIVE.name
-    NORMAL_OGL = TextureTypes.NORMAL_OGL.name
-    NORMAL_DX = TextureTypes.NORMAL_DX.name
-    NORMAL_OTH = TextureTypes.NORMAL_OTH.name
-    HEIGHT = TextureTypes.HEIGHT.name
-    TRANSMITTANCE = TextureTypes.TRANSMITTANCE.name
-    MEASUREMENT_DISTANCE = TextureTypes.MEASUREMENT_DISTANCE.name
-    SINGLE_SCATTERING = TextureTypes.SINGLE_SCATTERING.name
-    OTHER = TextureTypes.OTHER.name
+# Derive the names from TextureTypes so that a new texture type is accepted everywhere the names are used.
+TextureTypeNames = Enum("TextureTypeNames", {texture_type.name: texture_type.name for texture_type in TextureTypes})

@@ -23,26 +23,42 @@ from functools import partial
 from typing import Any
 
 from carb.eventdispatcher import get_eventdispatcher
+from lightspeed.trex.stage.core.shared import Setup
 from omni.flux.job_queue.core import handlers
 from omni.flux.job_queue.core.enums import ApplyDisposition
 from omni.flux.job_queue.core.extension import get_job_queue
+from omni.flux.utils.common import EventSubscription
 from omni.usd import StageEventType, get_context
 
 
 class ApplyStageWatcher:
-    """Refresh the Apply jobs of a USD context when its stage opens or closes.
+    """Refresh the Apply jobs of a USD context when its stage opens or closes, or an undo history hold starts or ends.
 
     A stage target applies only to the project it was submitted from, so opening or closing a project changes whether
-    its jobs can Apply or Revert. `get_block_reason()` watches the context of every target it checks, so any handler
-    with a stage target gets the refresh, and only contexts that have such jobs are watched.
+    its jobs can Apply or Revert. A held undo history blocks them too. `get_block_reason()` watches the context of every
+    target it checks, so any handler with a stage target gets the refresh, and only contexts that have such jobs are
+    watched.
     """
 
     def __init__(self):
         """Start with no watched context."""
         self._subscriptions: dict[str, list[Any]] = {}
+        self._undo_subscriptions: list[EventSubscription] = []
+        self._enabled = False
+
+    def enable(self) -> None:
+        """Allow `watch()`. The extension calls it on startup."""
+        self._enabled = True
 
     def watch(self, context_name: str) -> None:
-        """Follow the stage of a USD context. Watching it again does nothing."""
+        """Follow the stage of a USD context. Watching it again, or after `destroy()`, does nothing."""
+        if not self._enabled:
+            return
+        if not self._undo_subscriptions:
+            self._undo_subscriptions = [
+                Setup.subscribe_undo_history_held(partial(self._on_stage_changed, False, None)),
+                Setup.subscribe_undo_history_released(partial(self._on_stage_changed, True, None)),
+            ]
         context = get_context(context_name)
         if context is None or context_name in self._subscriptions:
             return
@@ -56,8 +72,10 @@ class ApplyStageWatcher:
         ]
 
     def destroy(self) -> None:
-        """Stop following every context."""
+        """Stop following every context. A request that drains during shutdown cannot subscribe again."""
+        self._enabled = False
         self._subscriptions.clear()
+        self._undo_subscriptions = []
 
     @staticmethod
     def _on_stage_changed(opened: bool, _event: Any) -> None:

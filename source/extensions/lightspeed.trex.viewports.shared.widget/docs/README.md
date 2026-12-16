@@ -11,7 +11,7 @@ camera-mutating action is canceled and a warning explains that the capture game 
 ## Responsibilities
 
 - Build and manage shared RTX Remix viewport instances.
-- Consume context-bound frame requests and route them to the matching viewport instance.
+- Consume context-bound frame requests, route them to the matching viewport instance, and answer whether it framed.
 - Host the viewport/Properties pane splitter and keep the Properties pane at least 240 pixels wide.
 - Coordinate viewport layers, tools, statistics, activation, and renderer startup behavior.
 - Retry supported viewport initialization once and report terminal startup failures through an Exit-only dialog.
@@ -31,6 +31,7 @@ camera-mutating action is canceled and a warning explains that the capture game 
   Startup follows the stage lifetime: `SetupUI` cancels its pending activation task when a stage starts closing or
   opening and starts a fresh attempt once the new stage opens.
 - `MainViewportWindow` creates its viewport content lazily when the window is shown.
-- `TrexViewportSharedExtension` routes frame requests by USD context before delegating camera-safe framing to `SetupUI`.
+- `TrexViewportSharedExtension` routes frame requests by USD context before delegating camera-safe framing to `SetupUI`,
+  and answers with its result, or None when no viewport shows the context.
 - `ViewportLayers` owns the registered viewport-layer instances and their ordering.
 - The `scene`, `stats`, and `tools` packages provide the viewport overlays and interactions hosted by `SetupUI`.

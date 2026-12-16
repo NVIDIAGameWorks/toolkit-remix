@@ -1,6 +1,13 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.2.0]
+### Added
+- Added listing the recent projects whose files still exist, newest first
+
+### Fixed
+- Adding a project to a full recent list keeps the newest projects instead of dropping the one just added
+
 ## [1.1.6]
 ### Changed
 - Cache successful recent project validation results in `recent_saved_file.json` using file fingerprints while retrying invalid entries.

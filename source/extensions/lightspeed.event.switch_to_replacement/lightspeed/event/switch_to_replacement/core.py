@@ -140,6 +140,9 @@ class SwitchToReplacementCore(_ILSSEvent):
         valid_layer_identifiers.extend(sublayers)
 
         stage = self._context.get_stage()
+        # A muted mod layer leaves the layer stack, so it cannot be the edit target. Writes stay refused until unmuted.
+        if stage.IsLayerMuted(layer_replacement.identifier):
+            return
         stage_edit_target = stage.GetEditTarget().GetLayer().identifier
 
         # if the current edit target is not part of the valid layers, switch it to the replacement layer

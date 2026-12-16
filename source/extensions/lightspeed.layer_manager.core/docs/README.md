@@ -18,6 +18,8 @@ This extension does not provide layer management UI.
 
 `LayerManagerCore` operates on its USD context; `ILayer` implementations handle Remix layer types.
 `LayerModel` describes each returned layer, including its identifier, type, children, and `muted` state.
+`LayerManagerValidators` restricts service edit-target requests to the mod layer and its sublayers, preserving
+`EXCLUDE_EDIT_TARGET` metadata restrictions.
 
 Layer tree, type-filtered, and immediate-sublayer queries report `muted` from the stage's explicit mute state.
 Muted layers remain discoverable. Muting a parent does not mark its children as explicitly muted.
