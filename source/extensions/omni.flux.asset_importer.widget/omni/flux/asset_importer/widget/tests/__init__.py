@@ -15,9 +15,11 @@
 * limitations under the License.
 """
 
+from .e2e.common.test_asset_library import TestAssetLibrary
 from .e2e.common.test_ingestion_checker import TestIngestionCheckerE2E
 from .e2e.file_import_list.test_file_import_list_widget import TestFileImportListWidget
 from .e2e.texture_import_list.test_texture_import_list_widget import TestTextureImportListWidget
+from .unit.common.test_asset_browser import TestAssetBrowserUnit
 from .unit.common.test_ingestion_checker import TestIngestionCheckerUnit
 from .unit.file_import_list.test_file_import_list_items import TestFileImportListItems
 from .unit.file_import_list.test_file_import_list_model import TestFileImportListModel
@@ -26,6 +28,8 @@ from .unit.texture_import_list.test_texture_import_list_items import TestTexture
 from .unit.texture_import_list.test_texture_import_list_model import TestTextureImportListModel
 
 __all__ = [
+    "TestAssetBrowserUnit",
+    "TestAssetLibrary",
     "TestFileImportListItems",
     "TestFileImportListModel",
     "TestFileImportListWidget",

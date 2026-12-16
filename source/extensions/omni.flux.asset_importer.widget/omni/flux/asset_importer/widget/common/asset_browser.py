@@ -16,16 +16,31 @@
 """
 
 import asyncio
-from typing import Any
+import json
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import omni.appwindow
 import omni.ui as ui
 from carb.eventdispatcher import Event, get_eventdispatcher
 from omni.flux.utils.common.omni_url import OmniUrl as _OmniUrl
+from omni.kit.app import get_app
 from omni.kit.browser.asset.delegate import AssetDetailDelegate as _AssetDetailDelegate
 from omni.kit.browser.asset.model import AssetBrowserModel as _AssetBrowserModel
+from omni.kit.browser.core import CategoryItem as _CategoryItem
+from omni.kit.browser.folder.core import FileDetailItem as _FileDetailItem
 from omni.kit.browser.folder.core import TreeFolderBrowserWidget as _TreeFolderBrowserWidget
+
+__all__ = ["AssetBrowserModel", "AssetBrowserWindow", "AssetDetailDelegate"]
+
+
+def _canonical_asset_url(url: str) -> str:
+    """Match encoded HTTP library URLs while keeping different hosts and paths distinct."""
+    parts = urlsplit(url)
+    scheme = "https" if parts.scheme in {"http", "https"} else parts.scheme
+    return urlunsplit((scheme, parts.netloc.lower(), unquote(parts.path), "", ""))
 
 
 class AssetDetailDelegate(_AssetDetailDelegate):
@@ -47,15 +62,44 @@ class AssetDetailDelegate(_AssetDetailDelegate):
 
 
 class AssetBrowserModel(_AssetBrowserModel):
+    """Provide selectable Asset Library items for ingestion."""
+
+    def __init__(self, *args, **kwargs):
+        """Load the bundled exclusions before the browser requests items."""
+        extension_path = get_app().get_extension_manager().get_extension_path_by_module(__name__)
+        exclusions_path = Path(extension_path) / "data" / "asset_library_exclusions.json"
+        self.__excluded_urls = frozenset(
+            _canonical_asset_url(url) for url in json.loads(exclusions_path.read_text(encoding="utf-8"))
+        )
+        super().__init__(*args, **kwargs)
+
+    def get_detail_items(self, item: _CategoryItem) -> list[_FileDetailItem]:
+        """Return selectable library items for the category.
+
+        Args:
+            item: Category whose assets to list.
+
+        Returns:
+            The category's assets with excluded URLs removed.
+        """
+        return [
+            detail_item
+            for detail_item in super().get_detail_items(item)
+            if _canonical_asset_url(detail_item.url) not in self.__excluded_urls
+        ]
+
     def execute(self, item) -> None:
         """Override to do nothing"""
         pass
 
 
 class AssetBrowserWindow:
+    """Browse library assets with known unsupported URLs hidden."""
+
     _SIZE_PERCENT_WINDOW = 0.86
 
     def __init__(self, add_callback_fn: Callable[[list[str | _OmniUrl]], Any]):
+        """Create a library browser that sends selected URLs to the ingestion list."""
         self.__window = None
         self.__browser_model = None
         self.__delegate = None
@@ -90,13 +134,13 @@ class AssetBrowserWindow:
                 self.__widget = _TreeFolderBrowserWidget(self.__browser_model, detail_delegate=self.__delegate)
                 with ui.HStack(spacing=ui.Pixel(16), height=ui.Pixel(24)):
                     ui.Spacer()
-                    ui.Button("Add selection", clicked_fn=self.__add_selected_items)
+                    ui.Button("Add selection", clicked_fn=self.__add_selected_items, identifier="add_library_selection")
                     with ui.HStack(spacing=ui.Pixel(16)):
                         ui.Spacer()
                         ui.Label("Close window on add", width=0)
                         with ui.VStack(height=ui.Pixel(24), width=0):
                             ui.Spacer()
-                            self.__close_on_add_checkbox = ui.CheckBox()
+                            self.__close_on_add_checkbox = ui.CheckBox(identifier="close_library_on_add")
                             self.__close_on_add_checkbox.model.set_value(True)
                             ui.Spacer()
                         ui.Spacer(width=ui.Pixel(24))
@@ -125,6 +169,11 @@ class AssetBrowserWindow:
         self.__window.visible = visible
 
     def destroy(self):
+        """Release browser resources and the application resize subscription."""
+        if self.__widget is not None:
+            self.__widget.destroy()
+        if self.__window is not None:
+            self.__window.destroy()
         self.__subcription_app_window_size_changed = None
         self.__browser_model = None
         self.__close_on_add_checkbox = None
