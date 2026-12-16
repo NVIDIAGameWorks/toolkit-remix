@@ -51,6 +51,10 @@ do not clamp pasted or typed values.
 
 ## Gradient Content
 
+Gradient color picker edits clamp each RGBA channel to 0–1 and show the clamped values in the picker.
+Reading existing gradient data preserves authored values until the user edits the color.
+The keyframe position field clamps both typed values and drags to the gradient's time bounds (0–1 by default).
+
 `GradientPreview` holds image providers, time bounds, and full-precision fallback color. `render(keyframes)` updates
 images without retaining keys or a model.
 

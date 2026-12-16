@@ -519,6 +519,8 @@ class ColorGradientWidget:
         with ui.HStack(height=h, spacing=0, style=row_style):
             # --- Group 2: Time field ---
             time_model = ui.SimpleFloatModel(kf.time if has_selection else self._time_min)
+            time_model.set_min(self._time_min)
+            time_model.set_max(self._time_max)
             ui.FloatDrag(
                 model=time_model,
                 min=self._time_min,
@@ -673,7 +675,10 @@ class ColorGradientWidget:
             return
         cw = self._color_widget
         children = cw.model.get_item_children()
-        new_color: Color4 = tuple(cw.model.get_item_value_model(c).get_value_as_float() for c in children)
+        new_color: Color4 = tuple(cw.model.get_item_value_model(child).get_value_as_float() for child in children)
+        if not all(0.0 <= value <= 1.0 for value in new_color):
+            new_color = tuple(min(1.0, max(0.0, value)) for value in new_color)
+            self._update_swatch(new_color)
 
         kf = self._find_kf(self._selected_uid) if self._selected_uid else None
         if kf is None and self._keyframes:
@@ -696,14 +701,15 @@ class ColorGradientWidget:
         self._update_gradient_image()
         self._fire_changed()
 
-    def _update_swatch(self):
-        """Sync the swatch to the selected (or first) keyframe color."""
+    def _update_swatch(self, color: Color4 | None = None):
+        """Sync the swatch to an explicit color or the selected (or first) keyframe color."""
         if not self._color_widget:
             return
-        kf = self._find_kf(self._selected_uid) if self._selected_uid else None
-        if kf is None and self._keyframes:
-            kf = self._keyframes[0]
-        color = kf.color if kf else self._preview.fallback_color
+        if color is None:
+            kf = self._find_kf(self._selected_uid) if self._selected_uid else None
+            if kf is None and self._keyframes:
+                kf = self._keyframes[0]
+            color = kf.color if kf else self._preview.fallback_color
         children = self._color_widget.model.get_item_children()
         self._ignore_swatch_change = True
         try:
