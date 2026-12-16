@@ -331,6 +331,7 @@ class LightManipulatorLayer:
             return 1.0
 
     def _create_manipulators(self, stage):
+        """Rebuild light manipulators using the current selection and viewport settings."""
         if not stage:
             return
 
@@ -372,6 +373,8 @@ class LightManipulatorLayer:
                 manipulator.cone_outer_color = self._cone_outer_color
                 manipulator.cone_inner_color = self._cone_inner_color
                 self._manipulators[str(light.GetPrimPath())] = manipulator
+                # Rebuilds can follow selection events, so initialize from the current selection.
+                manipulator.model.refresh_selection()
 
     def _destroy_manipulators(self):
         for path, manipulator in self._manipulators.items():

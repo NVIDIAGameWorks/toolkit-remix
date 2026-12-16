@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.8]
+### Fixed
+- Preserved selected-light manipulators and spotlight cones when hierarchy changes rebuild the viewport layer, including light restoration.
+
 ## [1.3.7]
 ### Fixed
 - Kept light manipulators visible after the viewport is resized.
