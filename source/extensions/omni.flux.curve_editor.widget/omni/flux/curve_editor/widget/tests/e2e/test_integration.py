@@ -186,6 +186,95 @@ class TestMultiCurveEditing(omni.kit.test.AsyncTestCase):
         self.widget.delete_selected_keys()
         self.assertEqual(before, self.model.get_payload(curve.id))
 
+    async def test_marquee_drag_replaces_adds_and_removes_editable_key_selection(self):
+        """Drag blank-canvas marquees to replace, Shift-add to, and Ctrl-remove from the key selection."""
+        for curve_id, positions in (
+            ("a", ((0.2, 0.2), (0.4, 0.4), (0.8, 0.8))),
+            ("b", ((0.3, 0.6), (0.8, 0.2))),
+            ("offscreen", ((0.0, 0.5),)),
+            ("locked", ((0.35, 0.35),)),
+            ("hidden", ((0.3, 0.3),)),
+        ):
+            _commit_payload(
+                self.model,
+                curve_id,
+                FCurve(id=curve_id, keys=[FCurveKey(time=time, value=value) for time, value in positions]),
+            )
+        self.window = ui.Window("Marquee Selection Test", width=1200, height=800)
+        with self.window.frame:
+            self.widget = CurveEditorWidget(model=self.model, time_range=(0.01, 1.0), value_range=(0.0, 1.0))
+        await ui_test.human_delay()
+        fcurve_widget = self.widget.fcurve_widget
+        fcurve_widget.curves["locked"].locked = True
+        fcurve_widget.set_curve_visible("hidden", False)
+        await ui_test.human_delay()
+        before = {curve_id: self.model.get_payload(curve_id) for curve_id in self.model.group_ids}
+        canvas_frame = ui_test.find(f"{self.window.title}//Frame/**/Frame[*].identifier=='CurveEditorCanvas'").widget
+        canvas = self.widget._canvas
+
+        def screen(time: float, value: float) -> ui_test.Vec2:
+            x, y = canvas._viewport.model_to_pixel(time, value)
+            return ui_test.Vec2(canvas_frame.screen_position_x + x, canvas_frame.screen_position_y + y)
+
+        async def drag(start: ui_test.Vec2, end: ui_test.Vec2, modifiers: int = 0) -> bool:
+            await ui_test.input.emulate_mouse_move(start)
+            await ui_test.human_delay()
+            await ui_test.input.emulate_mouse(carb.input.MouseEventType.LEFT_BUTTON_DOWN, modifiers=modifiers)
+            try:
+                await ui_test.human_delay()
+                await ui_test.input.emulate_mouse_move(end)
+                await ui_test.human_delay()
+                return canvas._marquee.visible
+            finally:
+                # Always release so a failed step cannot leave the button held for later tests.
+                await ui_test.input.emulate_mouse(carb.input.MouseEventType.LEFT_BUTTON_UP, modifiers=modifiers)
+                await ui_test.human_delay()
+
+        def highlighted() -> set[KeyReference]:
+            return {
+                KeyReference(curve_id, index)
+                for curve_id, manager in fcurve_widget._managers.items()
+                for index, handle in enumerate(manager.key_handles)
+                if handle.selected
+            }
+
+        # A plain drag from blank canvas shows the marquee and selects only boxed keys on visible, unlocked curves.
+        self.assertTrue(await drag(screen(0.1, 0.9), screen(0.5, 0.1)))
+        expected = {KeyReference("a", 0), KeyReference("a", 1), KeyReference("b", 0)}
+        self.assertEqual(set(fcurve_widget.selected_keys), expected)
+        self.assertEqual(highlighted(), expected)
+        self.assertFalse(canvas._marquee.visible)
+
+        # Shift-dragging around the last key of curve "a" adds it to the current selection.
+        await drag(screen(0.95, 0.95), screen(0.7, 0.7), carb.input.KEYBOARD_MODIFIER_FLAG_SHIFT)
+        expected.add(KeyReference("a", 2))
+        self.assertEqual(set(fcurve_widget.selected_keys), expected)
+        self.assertEqual(highlighted(), expected)
+
+        # Ctrl-dragging around the first two keys of curve "a" removes only those keys.
+        await drag(screen(0.1, 0.05), screen(0.5, 0.5), carb.input.KEYBOARD_MODIFIER_FLAG_CONTROL)
+        expected = {KeyReference("b", 0), KeyReference("a", 2)}
+        self.assertEqual(set(fcurve_widget.selected_keys), expected)
+        self.assertEqual(highlighted(), expected)
+
+        # Releasing past the canvas corner over the rulers still finishes the marquee. The box stops at the canvas
+        # edge, so the key just left of the visible time range stays unselected.
+        outside = ui_test.Vec2(canvas_frame.screen_position_x - 20, canvas_frame.screen_position_y - 20)
+        self.assertTrue(await drag(screen(0.5, 0.1), outside))
+        expected = {KeyReference("a", 0), KeyReference("a", 1), KeyReference("b", 0)}
+        self.assertEqual(set(fcurve_widget.selected_keys), expected)
+        self.assertEqual(highlighted(), expected)
+        self.assertFalse(canvas._marquee.visible)
+
+        # The next marquee after an outside release still works: Shift-dragging adds the last key of curve "a".
+        await drag(screen(0.95, 0.95), screen(0.7, 0.7), carb.input.KEYBOARD_MODIFIER_FLAG_SHIFT)
+        expected.add(KeyReference("a", 2))
+        self.assertEqual(set(fcurve_widget.selected_keys), expected)
+        self.assertEqual(highlighted(), expected)
+
+        # Marquee selection never edits curve data.
+        self.assertEqual({curve_id: self.model.get_payload(curve_id) for curve_id in self.model.group_ids}, before)
+
     async def test_tree_selection_publishes_only_selected_channel_ids(self):
         """Use native row selection as the displayed-channel set."""
         selected_curve_ids = []

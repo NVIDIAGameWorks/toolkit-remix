@@ -108,6 +108,12 @@ DEFAULT_STYLE: dict[str, dict] = {
     "Rectangle::CurveEditorGuideline": {
         "background_color": 0x20FFFFFF,
     },
+    # ── Marquee ──────────────────────────────────────────────────────────────
+    "Rectangle::SelectionMarquee": {
+        "background_color": 0x20FFFFFF,
+        "border_color": 0x99FFFFFF,
+        "border_width": 1,
+    },
 }
 
 _BTN_BASE = {"background_color": 0xFF3A3A3A, "border_radius": 4, "margin": 1}

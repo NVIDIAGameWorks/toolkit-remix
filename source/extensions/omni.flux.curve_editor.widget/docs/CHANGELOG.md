@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.5.0]
+
+### Added
+
+- Added blank-canvas marquee key selection: drag to replace, Shift-drag to add, and Ctrl-drag to remove selected keys.
+
 ## [2.4.2]
 
 ### Changed

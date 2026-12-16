@@ -20,6 +20,7 @@ from unittest.mock import Mock
 
 import omni.kit.test
 from omni.flux.curve_editor.widget.canvas import CurveEditorCanvas
+from omni.flux.curve_editor.widget.canvas.viewport import ViewportState
 from omni.flux.curve_editor.widget.payload import curve_to_payload
 from omni.flux.fcurve.widget import FCurve, FCurveKey, FCurveWidget, KeyReference, SelectionInfo
 from omni.flux.utils.widget import GroupedKeysModel
@@ -251,3 +252,21 @@ class TestCurveEditorCanvas(omni.kit.test.AsyncTestCase):
                 self.assertEqual(canvas._model.end_edit.call_count, 2)
                 fcurve_widget.destroy.assert_called_once_with()
                 frame.destroy.assert_called_once_with()
+
+    async def test_finish_marquee_to_clamped_edge_selects_key_drawn_on_edge(self):
+        """A key drawn on the canvas edge is boxed even when the edge pixel maps back to just below its time."""
+        # Arrange
+        canvas = _canvas()
+        # At this width, pixel 547 converts back to 0.29999999999999993 rather than 0.3.
+        canvas._viewport = ViewportState(time_min=0.1, time_max=0.3, width=547.0, height=300.0)
+        canvas._marquee = Mock()
+        canvas._marquee_start = (100.0, 10.0)
+        canvas._marquee_modifier = 0
+        canvas._fcurve_widget.curves = {"x": FCurve(id="x", keys=[FCurveKey(time=0.3, value=0.5)])}
+        canvas._fcurve_widget.selected_keys = []
+
+        # Act
+        canvas._finish_marquee(600.0, 290.0)
+
+        # Assert
+        canvas._fcurve_widget.select_keys.assert_called_once_with([KeyReference("x", 0)])

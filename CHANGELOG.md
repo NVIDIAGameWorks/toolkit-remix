@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an `Add-Ons` menu with Agentic Remix and the ACE Mod Kit. The Add-Ons window shows if each add-on is built-in, installed, or available, and copies a starter prompt filled from the open project
 - Added visible-mesh tags and material texture overrides to the MCP server; the modding skill now moves captured objects and offers recolored textures for tints
 - REMIX-5682: Added MCP tools to start and stop the shared job queue. Apply and Revert are refused while an agent script holds the undo history, and pending automatic Apply runs when the script ends. The asset pipeline's material commands no longer go into the user's undo history.
+- REMIX-6629: Added marquee key selection to the curve editor: drag on empty canvas to select keys, Shift-drag to add, and Ctrl-drag to remove.
 
 ### Changed
 
