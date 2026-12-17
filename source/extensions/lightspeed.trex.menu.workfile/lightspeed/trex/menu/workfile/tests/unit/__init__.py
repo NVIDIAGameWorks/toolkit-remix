@@ -15,7 +15,8 @@
 * limitations under the License.
 """
 
-from .test_addons_window import TestFindAceModKitSkills, TestGetProjectInfo
+from .test_addons_window import TestFindAceModKitSkills, TestGetGameRuntimeVersion, TestGetProjectInfo
+from .test_agentic_prompt import TestAgenticPrompt
 from .test_setup_ui import TestSetupUI
 
-__all__ = ["TestFindAceModKitSkills", "TestSetupUI"]
+__all__ = ["TestAgenticPrompt", "TestFindAceModKitSkills", "TestGetGameRuntimeVersion", "TestSetupUI"]

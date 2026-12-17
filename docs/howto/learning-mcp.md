@@ -155,9 +155,32 @@ the object is framed behind it: click the **Viewport** tab to see it. Framing mo
 pressing **F**, is a step that Undo takes back. The headless Toolkit has no viewport, so the agent says it cannot frame
 there.
 
-To get a starter prompt with the endpoint of this Toolkit, select **Add-Ons > Agentic Remix** in the Toolkit menu bar.
-Then click **Copy Prompt** and paste the prompt into your agent. The prompt shows `<MCP server URL>` until the MCP
-server is ready.
+### Setting Up Agentic Remix from the Toolkit
+
+The Toolkit writes a setup prompt for your agent, such as Claude Code or Codex:
+
+1) Open your project, then select **Add-Ons > Agentic Remix** in the Toolkit menu bar.
+2) Tick the extras you want:
+    - **In-game overlay (ARC)**: talk to the agent and see its replies over the running game. If
+      [its repository](https://github.com/NVIDIAGameWorks/rtx-remix-agent-hud) is available, the agent installs it as
+      the repository describes.
+    - **ComfyUI for AI texture tools**: the agent installs and starts ComfyUI with the RTX Remix node pack. If you
+      already use ComfyUI, leave this box clear and see [Installing ComfyUI](learning-aitools.md#installing-comfyui).
+3) Click **Copy Prompt** and paste the prompt into your agent.
+
+The agent adds the Toolkit's MCP server to its settings, installs the modding skills, and turns on the view tools by
+setting `rtx.visibleSetDump.enable = True` in the game's `rtx.conf`. A running game picks up the change when it
+restarts. If the game's RTX Remix runtime is older than 1.7, the oldest one with the view tools, the agent asks you to
+[update it](../installation/install-runtime.md). The prompt shows `<MCP server URL>` until the MCP server is ready. The
+agent's app lists the Toolkit's tools in new chats.
+
+### Running the Toolkit without a Window
+
+`lightspeed.app.trex.stagecraft.headless.bat`, in the
+[Toolkit installation directory](../remix-faq.md#how-can-i-locate-the-rtx-remix-toolkit-installation-folder), starts
+the Toolkit without a window or viewport. It uses less GPU memory, which leaves more for the game. It serves the same
+MCP server and lists the same recent projects as the windowed Toolkit, so ask your agent to open your project there.
+Close the windowed Toolkit first, so the headless one gets the same MCP endpoint, which your agent already uses.
 
 ***
 
@@ -184,8 +207,9 @@ establish a connection to the Toolkit.
 The Toolkit also bundles the `rtx-remix-modding-runtime` skill, in `skills/rtx-remix-modding-runtime/SKILL.md`. It
 handles requests about what the player is looking at in the running game: it finds the object under the crosshair, or
 one named by where it is on screen, as prims of the open project, so the Toolkit can select, tag or edit it. The game
-must run with `rtx.visibleSetDump.enable = True` in its `rtx.conf`, and the open project's capture must cover the area
-the player is in.
+must run with `rtx.visibleSetDump.enable = True` in its `rtx.conf`, which the setup prompt has your agent set
+([Setting Up Agentic Remix from the Toolkit](#setting-up-agentic-remix-from-the-toolkit)), and the open project's
+capture must cover the area the player is in.
 
 ***
 

@@ -1,6 +1,6 @@
 [package]
 kit_sdk_version = "110.*"
-version = "1.2.0"
+version = "1.3.0"
 authors = ["dbataille@nvidia.com", "ptrottier@nvidia.com"]
 repository = "https://gitlab-master.nvidia.com/lightspeedrtx/lightspeed-kit"
 changelog = "docs/CHANGELOG.md"
@@ -23,6 +23,11 @@ category = "internal"
 
 [[python.module]]
 name = "lightspeed.trex.recent_projects.core"
+
+[settings.exts."lightspeed.trex.recent_projects.core"]
+# Overrides the app name whose documents folder holds the recent projects file, for example "RTX Remix", so this app
+# shares that app's recent projects. Empty uses this app's documents folder.
+app_name_override = ""
 
 [[test]]
 dependencies = [

@@ -49,9 +49,9 @@ See `docs_dev/agentic-remix/`.
 
 # Headless-safe events — notification- and viewport-coupled ones are excluded below.
 # `lightspeed.event.autosave` is deliberately absent: it is driven by a GUI-modal prompt. Changes made
-# through the service stack save on their own instead (`service_auto_save` below).
+# through the service stack save on their own instead (`service_auto_save` below). `lightspeed.event.app_start`
+# is absent too: it needs `lightspeed.trex.app.setup`, which the launcher excludes.
 "lightspeed.event.events" = {}
-"lightspeed.event.app_start" = {}
 "lightspeed.event.app_shutdown" = {}
 "lightspeed.event.camera_light" = {}
 "lightspeed.event.capture_persp_to_persp" = {}
@@ -88,6 +88,10 @@ host = "127.0.0.1"
 host = "127.0.0.1"
 port = 18014
 allow_port_range = true
+
+# List and add to the same recent projects as the windowed Toolkit, so the agent can open the ones the user worked on.
+[settings.exts."lightspeed.trex.recent_projects.core"]
+app_name_override = "RTX Remix"
 
 # There is no Save prompt here and the game shows only what is saved, so every change made through the
 # REST routes or MCP tools saves the project.

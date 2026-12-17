@@ -21,12 +21,16 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import carb.settings
+import carb.tokens
+
 from omni.kit.test import AsyncTestCase
 
 import lightspeed.trex.recent_projects.core.core as core_module
 from lightspeed.trex.recent_projects.core import RecentProjectsCore
 
 _RECENT_FILE_ATTR = "_RecentProjectsCore__get_recent_file"
+_APP_NAME_SETTING = "/exts/lightspeed.trex.recent_projects.core/app_name_override"
 
 
 def _fingerprint_for(path: str) -> dict[str, int | bool]:
@@ -193,6 +197,51 @@ class TestRecentProjectsCorePersistence(AsyncTestCase):
             # Assert
             self.assertEqual(original_data, json.loads(Path(recent_file).read_text(encoding="utf8")))
             self.assertEqual([Path(recent_file)], list(Path(tmp).iterdir()))
+
+    async def test_app_name_override_lists_and_adds_to_the_recent_projects_of_that_app(self):
+        """List and add to the recent projects of the app that the `app_name_override` setting names."""
+        # Arrange
+        tokens = carb.tokens.get_tokens_interface()
+        settings = carb.settings.get_settings()
+        self.addCleanup(tokens.set_value, "app_documents", tokens.resolve("${app_documents}"))
+        self.addCleanup(settings.set, _APP_NAME_SETTING, settings.get(_APP_NAME_SETTING) or "")
+        with tempfile.TemporaryDirectory() as tmp:
+            # The windowed Toolkit keeps its recent projects in its own documents folder.
+            windowed_documents = Path(tmp) / "RTX Remix"
+            tokens.set_value("app_documents", str(windowed_documents))
+            settings.set(_APP_NAME_SETTING, "")
+            RecentProjectsCore().append_path_to_recent_file("/windowed.usda", "Game", "/capture.usda")
+            # The headless Toolkit has a documents folder of its own and names the windowed Toolkit.
+            tokens.set_value("app_documents", str(Path(tmp) / "RTX Remix StageCraft Headless"))
+            settings.set(_APP_NAME_SETTING, "RTX Remix")
+            headless = RecentProjectsCore()
+
+            # Act
+            listed = list(headless.get_recent_file_data())
+            headless.append_path_to_recent_file("/headless.usda", "Game", "/capture.usda")
+
+            # Assert
+            self.assertEqual(listed, ["/windowed.usda"])
+            saved = json.loads((windowed_documents / "recent_saved_file.json").read_text(encoding="utf8"))
+            self.assertEqual(list(saved), ["/windowed.usda", "/headless.usda"])
+
+    async def test_blank_app_name_override_keeps_this_apps_recent_projects(self):
+        """A blank `app_name_override` is ignored, so the app keeps its own recent projects."""
+        # Arrange
+        tokens = carb.tokens.get_tokens_interface()
+        settings = carb.settings.get_settings()
+        self.addCleanup(tokens.set_value, "app_documents", tokens.resolve("${app_documents}"))
+        self.addCleanup(settings.set, _APP_NAME_SETTING, settings.get(_APP_NAME_SETTING) or "")
+        with tempfile.TemporaryDirectory() as tmp:
+            documents = Path(tmp) / "RTX Remix"
+            tokens.set_value("app_documents", str(documents))
+            settings.set(_APP_NAME_SETTING, "   ")
+
+            # Act
+            RecentProjectsCore().append_path_to_recent_file("/project.usda", "Game", "/capture.usda")
+
+            # Assert
+            self.assertTrue((documents / "recent_saved_file.json").is_file())
 
 
 class TestRecentProjectsCoreOperations(AsyncTestCase):

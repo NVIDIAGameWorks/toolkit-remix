@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -42,7 +43,12 @@ class TestGetProjectInfo(omni.kit.test.AsyncTestCase):
             info = addons_window._get_project_info()
 
         # Assert
-        self.assertEqual(info, addons_window.ProjectInfo(game_name="Portal"))
+        self.assertEqual(
+            info,
+            addons_window.ProjectInfo(
+                game_name="Portal", project_path=os.path.normpath("C:/projects/my_mod/my_mod.usda")
+            ),
+        )
 
     async def test_project_with_an_invalid_capture_game_name_uses_the_replacement_game_name(self):
         # Arrange
@@ -59,6 +65,30 @@ class TestGetProjectInfo(omni.kit.test.AsyncTestCase):
 
         # Assert
         self.assertEqual(info.game_name, "Test Game")
+
+
+class TestGetGameRuntimeVersion(omni.kit.test.AsyncTestCase):
+    async def setUp(self):
+        self._temp_dir = tempfile.TemporaryDirectory()
+        self._game = Path(self._temp_dir.name)
+
+    async def tearDown(self):
+        self._temp_dir.cleanup()
+
+    async def test_version_is_the_one_the_runtime_logged(self):
+        # Arrange: the start of the log a game's runtime writes into the rtx-remix folder.
+        log = self._game / "rtx-remix" / "logs" / "remix-dxvk.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "[00:33:54.061] info:  Game: hl2.exe\n[00:33:54.061] info:  DXVK_Remix: remix-1.6.1\n", encoding="utf-8"
+        )
+
+        # Act / Assert
+        self.assertEqual(addons_window._get_game_runtime_version(self._game), "remix-1.6.1")
+
+    async def test_game_that_never_ran_with_remix_has_no_version(self):
+        # Act / Assert
+        self.assertIsNone(addons_window._get_game_runtime_version(self._game))
 
 
 class TestFindAceModKitSkills(omni.kit.test.AsyncTestCase):

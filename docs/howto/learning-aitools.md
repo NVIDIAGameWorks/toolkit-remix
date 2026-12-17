@@ -46,6 +46,15 @@ ComfyUI can be installed in several ways:
   Avoid installation paths containing spaces. Some ComfyUI nodes may fail to resolve paths correctly.
   ```
 
+```{tip}
+**Agentic Remix** can set up ComfyUI for you. In the Toolkit, select **Add-Ons > Agentic Remix**, tick **ComfyUI for AI
+texture tools** and give the copied prompt to your agent. It installs ComfyUI with
+[comfy-cli](https://github.com/Comfy-Org/comfy-cli) in `%USERPROFILE%\comfy`, or in a folder you pick when that path has
+a space, adds the RTX Remix Node Pack and starts ComfyUI on port `8188`. It leaves other ComfyUI installations alone: if
+you already use one, leave the box clear, install the RTX Remix Node Pack in it, and connect the Toolkit to its URL as
+this page describes.
+```
+
 ### Installing ComfyUI Manager
 
 [ComfyUI Manager](https://github.com/Comfy-Org/ComfyUI-Manager) provides the easiest way to install custom nodes and

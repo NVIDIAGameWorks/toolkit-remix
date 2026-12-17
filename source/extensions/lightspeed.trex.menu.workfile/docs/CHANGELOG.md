@@ -1,6 +1,15 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.8.0]
+### Added
+- The Agentic Remix add-on builds a setup prompt from the open project, with checkboxes for the in-game overlay (ARC) and ComfyUI. The agent also turns on the view tools in the game's `rtx.conf`, and tells the user to update a game runtime older than 1.7
+- The Agentic Remix add-on has a link that shows the headless Toolkit, which uses less VRAM, in File Explorer
+
+### Changed
+- The prompt box scrolls, so an add-on's description and checkboxes stay in view, and the Add-Ons window is larger
+- Every link in the Add-Ons window and in the Agentic Remix setup prompt comes from a setting of this extension
+
 ## [1.7.0]
 ### Added
 - Added the `Add-Ons` menu with one entry for each add-on: Agentic Remix and the ACE Mod Kit. Each entry opens the Add-Ons window, which shows the state of each add-on, links to its setup page, and copies a starter prompt filled from the open project

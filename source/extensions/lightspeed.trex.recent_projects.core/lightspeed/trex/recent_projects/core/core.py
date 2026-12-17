@@ -30,6 +30,7 @@ from enum import Enum
 from pathlib import Path
 
 import carb
+import carb.settings
 import carb.tokens
 import omni.client
 import omni.usd
@@ -50,6 +51,8 @@ VALIDATION_CACHE_KEY = "validation"
 VALIDATION_CACHE_SCHEMA = 2
 
 _RECENT_LIMIT = 41
+# Overrides the app name whose documents folder holds the recent projects file, for example "RTX Remix".
+_APP_NAME_SETTING = "/exts/lightspeed.trex.recent_projects.core/app_name_override"
 
 
 def _text_or_none(value: object) -> str | None:
@@ -100,9 +103,14 @@ class RecentProjectsCore:
     # TRADITIONAL FUNCTIONS
 
     def __get_recent_dir(self) -> str:
-        """Return the file"""
+        """Return the folder of the recent projects file: the documents folder of this app, or of the app named by
+        the `app_name_override` setting, so that apps can list the same recent projects."""
         token = carb.tokens.get_tokens_interface()
         directory = token.resolve("${app_documents}")
+        # A blank override counts as none.
+        app_name = (carb.settings.get_settings().get(_APP_NAME_SETTING) or "").strip()
+        if app_name:
+            directory = str(Path(directory).parent / app_name)
         # FilePickerDialog needs the capital drive. In case it's linux, the
         # first letter will be / and it's still OK.
         return str(Path(directory[:1].upper() + directory[1:]).resolve())
