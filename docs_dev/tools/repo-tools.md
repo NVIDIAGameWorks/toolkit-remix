@@ -13,11 +13,14 @@ dispatches to `tools/repoman/repoman.py`).
 | `format_code.bat`     | Auto-format Python (ruff). Use `--check` to verify without modifying files (exits non-zero if dirty) | `--check` dry-run only                                               |
 | `lint_code.bat`       | Lint Python with ruff                                                                               | `all` — run all checks with auto-fix                                 |
 | `build_docs.bat`      | Build Sphinx documentation. Output: `_build/docs/`                                                  | *(none)*                                                             |
-| `install_hooks.bat`   | Install pre-commit (format on commit) and pre-push (lint on push) git hooks                         | `-f` force reinstall over legacy hooks                               |
+| `install_hooks.bat`   | Install pre-commit (format on commit) and pre-push (lint on push) git hooks                         | `-f` replace an existing commit hook                                 |
 | `uninstall_hooks.bat` | Remove git hooks                                                                                    | `-c` also remove `.venv/`                                            |
 | `create_venv.bat`     | Create Python venv at `.venv/` using packman's Python. Called automatically by `install_hooks.bat`. | *(none)*                                                             |
 
 > Linux/Mac equivalents: replace `.bat` with `.sh`.
+>
+> The push hook is a Git config hook and needs Git 2.54 or newer. `install_hooks.bat` removes the pre-push hook file
+> of an older install. If `.git/hooks/pre-push` is then missing, run `git lfs update` to restore the Git LFS hook.
 >
 > Skip hooks temporarily: `git commit --no-verify` / `git push --no-verify`. Run hooks manually:
 `pre-commit run --all-files`.

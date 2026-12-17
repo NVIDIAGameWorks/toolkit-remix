@@ -18,6 +18,7 @@ if exist "%VENV_DIR%\Scripts\pre-commit.exe" (
 ) else (
     echo pre-commit not found in .venv, skipping...
 )
+git config --remove-section hook.pre-commit-push-stage 2>nul
 
 if defined CLEAN_VENV (
     echo.
@@ -42,4 +43,5 @@ echo TIP: If you are uninstalling because you had issues, you can try reinstalli
 echo.
 echo   install_hooks.bat -f
 echo.
-echo This replaces existing hooks and often resolves conflicts with legacy hooks.
+echo This replaces an existing commit hook and often resolves conflicts with legacy hooks.
+exit /b 0

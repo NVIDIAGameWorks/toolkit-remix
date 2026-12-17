@@ -6,13 +6,15 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="${SCRIPT_DIR}/.venv"
 
-if [ -f "${VENV_DIR}/bin/python" ]; then
+# Run the venv Python instead of looking for the file: its base Python can be gone, for example after a system
+# reinstall that kept the repository
+if "${VENV_DIR}/bin/python" -c "" > /dev/null 2>&1; then
     echo "Virtual environment already exists at ${VENV_DIR}"
     exit 0
 fi
 
 echo "Creating virtual environment..."
-"${SCRIPT_DIR}/tools/packman/python.sh" -m venv "${VENV_DIR}"
+"${SCRIPT_DIR}/tools/packman/python.sh" -m venv --clear "${VENV_DIR}"
 
 echo ""
 echo "Virtual environment created at ${VENV_DIR}"

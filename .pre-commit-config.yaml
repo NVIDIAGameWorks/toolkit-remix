@@ -2,9 +2,7 @@
 # See https://pre-commit.com for more information
 #
 # Install:
-#   pip install pre-commit
-#   pre-commit install
-#   pre-commit install --hook-type pre-push
+#   install_hooks.bat (Windows) or ./install_hooks.sh (Linux)
 #
 # Usage:
 #   - Format runs automatically on git commit
