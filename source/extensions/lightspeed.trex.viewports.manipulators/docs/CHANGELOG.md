@@ -1,6 +1,10 @@
 ï»¿# Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.7.5]
+### Fixed
+- Ignored the result of a viewport pick request that HdRemix completes after the viewport is destroyed.
+
 ## [1.7.4]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).

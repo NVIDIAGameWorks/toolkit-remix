@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 from omni.kit.manipulator.selection import SelectionMode
 from omni.kit.test import AsyncTestCase
 
+from lightspeed.hydra.remix.core import RemixSupport
 from lightspeed.trex.viewports.manipulators.global_selection import GlobalSelection
 from lightspeed.trex.viewports.manipulators.selection_default import SelectionDefault
 
@@ -213,6 +214,42 @@ class TestSelectionDefault(AsyncTestCase):
         # Assert
         mock_add_prim_selection.assert_called_once()
         selection.destroy()
+
+    async def test_destroy_with_pending_prim_pick_ignores_late_pick_result(self):
+        # Arrange
+        viewport_api = _SelectionViewportApi()
+        viewport_api.usd_context.selection.selected_paths = ["/World/Light"]
+        selection = SelectionDefault(viewport_api)
+        global_selection = GlobalSelection()
+        pick_callbacks = []
+
+        with (
+            patch(
+                "lightspeed.trex.viewports.manipulators.selection_default.GlobalSelection.get_instance",
+                return_value=global_selection,
+            ),
+            patch(
+                "lightspeed.trex.viewports.manipulators.global_selection.HDREMIX_LEGACY_OBJECT_PICKING_HIGHLIGHTING",
+                False,
+            ),
+            patch(
+                "lightspeed.trex.viewports.manipulators.global_selection.hdremix_objectpicking_request",
+                side_effect=lambda _x0, _y0, _x1, _y1, callback: pick_callbacks.append(callback),
+            ),
+            patch(
+                "lightspeed.trex.viewports.manipulators.global_selection.is_remix_supported",
+                return_value=(RemixSupport.SUPPORTED, ""),
+            ),
+        ):
+            selection._model_changed(self._selection_rect_model(), "ndc_rect")
+            selection._model_changed(_SelectionModel(), "ndc_rect")
+
+            # Act
+            selection.destroy()
+            pick_callbacks[0](["/World/Mesh"])
+
+        # Assert
+        self.assertEqual(["/World/Light"], viewport_api.usd_context.selection.selected_paths)
 
     async def test_release_without_intervening_selection_change_requests_prim_pick(self):
         # Arrange

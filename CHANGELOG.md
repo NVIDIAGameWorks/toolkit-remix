@@ -97,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6341: Clamp gradient color picker edits and typed keyframe positions to their bounds and display the clamped values.
 - REMIX-6097: Fixed missing spotlight cone rays after restoring a selected light by initializing rebuilt manipulators from the current selection.
 - REMIX-6200: Fixed Stage Manager nickname restoration to remove the resolved source prim's project-layer nickname with undo support and check that same source for menu enablement.
+- Fixed Show By Type checkmarks and remembered Cameras, Skeletons, Audio, and Meshes visibility separately for each USD context.
 
 ### Removed
 

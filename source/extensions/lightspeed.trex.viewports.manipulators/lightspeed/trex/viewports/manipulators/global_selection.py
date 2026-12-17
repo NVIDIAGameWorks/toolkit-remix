@@ -157,10 +157,28 @@ class GlobalSelection:
                 usd_context.get_selection().get_selected_prim_paths(), picked_prims + picked_manipulators, picking_mode
             )
             usd_context.get_selection().set_selected_prim_paths(updated, False)
+        self._reset_pick_state()
+
+    def _reset_pick_state(self):
         self._picking_mode = omni.usd.PickingMode.RESET_AND_SELECT
         self._need_manipulator_pix = None
         self._is_single_click = True
         self._cur_manipulators = []
+
+    def cancel_prim_selection(self, viewport_api):
+        """Ignore the result of the pending pick request of a viewport that is destroyed.
+
+        HdRemix has no call to cancel a request. It completes the request on a later frame, which can belong to
+        another viewport, so the result must not reach the USD context of the destroyed viewport.
+
+        Args:
+            viewport_api: The viewport API that was given to ``add_prim_selection``.
+        """
+        if self._viewport_api is not viewport_api:
+            return
+        self._pick_request_token += 1
+        self._viewport_api = None
+        self._reset_pick_state()
 
     def fin_set_prims(self, pickedprims, pickingmode):
         self.finalize_selection(pickedprims, self._cur_manipulators, pickingmode)

@@ -752,6 +752,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         project_stage = MagicMock()
         project_stage.GetRootLayer.return_value.identifier = "project.usda"
         setup, viewport_api, settings = _create_renderer_readiness_fixture(startup_stage)
+        setup._type_visibility = MagicMock()
         setup._window_visible = True
         setup._active = False
         setup._docked = False
@@ -970,6 +971,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         setup._active = False
         setup._docked = False
         setup._remix_renderer_activation_task = None
+        setup._type_visibility = MagicMock()
         viewport_api = SimpleNamespace(stage=object(), updates_enabled=False)
         setup._viewport_layers = SimpleNamespace(viewport_api=viewport_api)
         activation = asyncio.get_running_loop().create_future()
@@ -1003,6 +1005,7 @@ class TestSetupUI(omni.kit.test.AsyncTestCase):
         setup._active = False
         setup._docked = False
         setup._remix_renderer_activation_task = None
+        setup._type_visibility = MagicMock()
         viewport_api = SimpleNamespace(stage=object(), updates_enabled=False)
         setup._viewport_layers = SimpleNamespace(viewport_api=viewport_api)
         setup._activate_remix_renderer_async = AsyncMock()

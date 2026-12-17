@@ -52,6 +52,8 @@ from .layers import ViewportLayers
 if TYPE_CHECKING:
     from omni.kit.widget.viewport.api import ViewportAPI
 
+    from .type_visibility import ContextTypeVisibility
+
 _SHOW_REMIX_SUPPORT_POPUP_SETTING = "/exts/lightspeed/hydra/remix/showpopup"
 _REMIX_FAILURE_DIALOG_SHOWN = False
 _PROPERTY_PANEL_MIN_WIDTH = 240
@@ -87,6 +89,8 @@ def _show_remix_failure_dialog(error_message: str, title: str = "RTX Remix Rende
 
 
 class SetupUI(_WorkspaceWidget):
+    """Manage the Remix viewport and its adjacent Properties pane."""
+
     viewport_counts = {}
     _REMIX_TIMEOUT_FRAMES_SETTING = "exts/lightspeed/hydra/remix/startupTimeoutFrames"
     _REMIX_VIEWPORT_STABLE_FRAMES_SETTING = "exts/lightspeed/trex/viewports/shared/widget/remixViewportStableFrames"
@@ -99,9 +103,10 @@ class SetupUI(_WorkspaceWidget):
     _REMIX_RENDER_MODE = _HDREMIX_RENDER_MODE
     _REMIX_RENDERERS_SETTING = _HDREMIX_RENDERERS_SETTING
 
-    def __init__(self, context_name):
-        """Nvidia StageCraft Viewport UI"""
+    def __init__(self, context_name: str, type_visibility: ContextTypeVisibility):
+        """Create the viewport for the given USD context."""
         super().__init__()
+        self._type_visibility = type_visibility
 
         self._default_attr = {
             "_registered": None,
@@ -170,7 +175,9 @@ class SetupUI(_WorkspaceWidget):
         self.__create_ui()
         update_viewport_menu_style()
 
+        self._type_visibility.add_viewport(self.viewport_id)
         self._subscribe_stage_events()
+        self._type_visibility.restore(self.viewport_api)
 
     @classmethod
     def next_unique_viewport_name(cls, context_name: str) -> str:
@@ -293,7 +300,7 @@ class SetupUI(_WorkspaceWidget):
         self.set_active(True)
 
     def _subscribe_stage_events(self):
-        """Activate the viewport when its stage opens, and cancel renderer activation when the stage changes."""
+        """Observe stage changes to restore type visibility and manage renderer activation."""
         usd_context = self.viewport_api.usd_context
         self._stage_event_subscription = [
             get_eventdispatcher().observe_event(
@@ -312,11 +319,12 @@ class SetupUI(_WorkspaceWidget):
         ]
 
     def _on_stage_opened(self, _event):
-        """Activate the viewport and schedule renderer activation when its stage opens.
+        """Restore type visibility and activate the viewport when its stage opens.
 
         Args:
             _event: Unused stage open event.
         """
+        self._type_visibility.restore(self.viewport_api)
         self.set_active(True)
         self._schedule_remix_renderer_activation(_STAGE_OPENED_REASON)
 
@@ -693,7 +701,9 @@ class SetupUI(_WorkspaceWidget):
         self._property_panel_frame.width = ui.Percent(result)
 
     def destroy(self):
+        """Release viewport subscriptions and cancel any pending renderer activation."""
         self._mark_destroyed()
+        self._type_visibility.remove_viewport(self.viewport_id)
         if self._remix_renderer_activation_task is not None and not self._remix_renderer_activation_task.done():
             self._remix_renderer_activation_task.cancel()
         _reset_default_attrs(self)

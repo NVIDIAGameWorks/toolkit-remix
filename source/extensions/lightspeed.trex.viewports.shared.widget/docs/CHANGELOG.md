@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.10.0]
+### Fixed
+- Fixed Show By Type checkmarks, preserved authored visibility on first use, and restored saved choices per USD context.
+
 ## [1.9.1]
 
 ### Fixed

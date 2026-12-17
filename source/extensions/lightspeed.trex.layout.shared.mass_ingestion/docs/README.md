@@ -19,4 +19,4 @@ Hosts the mass-ingestion workspace, its validation and stage-view panels, and it
 `SetupUI` implements the workspace widget interface and owns the panel layout. It subscribes to ingestion core lifecycle
 events and combines running-core state with window and panel visibility before showing the shared viewport. Hiding the
 window or starting ingestion cancels pending viewport initialization; showing an idle preview allows initialization
-to resume.
+to resume. Destroying the layout releases the owned preview and its subscriptions before dropping the frame.

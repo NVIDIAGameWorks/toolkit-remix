@@ -37,14 +37,17 @@ from lightspeed.hydra.remix.core.extern import RemixExtern
 from lightspeed.trex.contexts.extension import get_instance as _get_context_manager
 from lightspeed.trex.contexts.setup import Contexts as _TrexContext
 from lightspeed.trex.viewports.shared.widget import create_instance as _create_viewport_instance
+from lightspeed.trex.viewports.shared.widget import extension as _viewport_extension
 from lightspeed.trex.viewports.shared.widget import setup_ui as _setup_ui
+from lightspeed.trex.viewports.shared.widget import type_visibility as _type_visibility
 from lightspeed.trex.viewports.shared.widget.tools import teleport as _teleport_tool
 from omni.flux.utils.widget.resources import get_test_data as _get_test_data
 from omni.kit import ui_test
 from omni.kit.ui_test import Vec2
+from omni.kit.ui_test.query import MenuRef
 from omni.kit.widget.prompt import PromptManager as _PromptManager
 from omni.ui.tests.test_base import OmniUiTest
-from pxr import UsdGeom, UsdRender
+from pxr import Usd, UsdGeom, UsdRender, UsdSkel
 
 if TYPE_CHECKING:
     from lightspeed.trex.viewports.shared.widget.setup_ui import SetupUI as _ViewportSetupUI
@@ -90,17 +93,25 @@ class TestSharedViewportWidget(OmniUiTest):
             usd_context = omni.usd.create_context(usd_context_name)
         return usd_context
 
-    async def __setup_widget(self, width=WINDOW_WIDTH, height=WINDOW_HEIGHT) -> (ui.Window, list["_ViewportSetupUI"]):
+    async def __setup_widget(
+        self, width=WINDOW_WIDTH, height=WINDOW_HEIGHT, context_names=(_CONTEXT_NAME, _CONTEXT_2_NAME)
+    ) -> (ui.Window, list["_ViewportSetupUI"]):
         window = ui.Window("TestSharedViewportUI", width=width, height=height)
         with window.frame:
             with omni.ui.HStack():
-                widget1 = _create_viewport_instance(_CONTEXT_NAME)
-                widget2 = _create_viewport_instance(_CONTEXT_2_NAME)
+                print(f"[viewport setup] Creating {context_names[0]}", flush=True)
+                widget1 = _create_viewport_instance(context_names[0])
+                print(f"[viewport setup] Created {context_names[0]}; creating {context_names[1]}", flush=True)
+                widget2 = _create_viewport_instance(context_names[1])
 
+        print(f"[viewport setup] Created {context_names[1]}; showing {context_names[0]}", flush=True)
         widget1.show(True)
+        print(f"[viewport setup] Shown {context_names[0]}; showing {context_names[1]}", flush=True)
         widget2.show(True)
+        print(f"[viewport setup] Shown {context_names[1]}; waiting for viewport widgets", flush=True)
         await self.__wait_for_viewports(window.title, 2, [widget1, widget2])
 
+        print("[viewport setup] Both viewport widgets found", flush=True)
         return window, [widget1, widget2]
 
     async def __setup_single_widget(self, width=WINDOW_WIDTH, height=WINDOW_HEIGHT) -> (ui.Window, "_ViewportSetupUI"):
@@ -220,6 +231,164 @@ class TestSharedViewportWidget(OmniUiTest):
             self.assertTrue(is_remix_extern_ready(), "The application did not initialize the Remix extern")
         finally:
             await self.__destroy(window, [widget])
+
+    async def __open_show_by_type(self, display_widget):
+        """Open the native Display submenu for a viewport."""
+        display = MenuRef(display_widget.widget, display_widget.path)
+        await display.click()
+        await ui_test.human_delay()
+        show_by_type = display.find_menu("Show By Type")
+        self.assertIsNotNone(show_by_type)
+        await ui_test.emulate_mouse_move(show_by_type.center)
+        await ui_test.human_delay()
+        return show_by_type
+
+    async def test_show_by_type_first_click_persists_visibility_per_context(self):
+        """Apply mesh and skeleton visibility from the native menu and restore saved choices."""
+        settings = carb.settings.get_settings()
+        mesh_path = "/Root/Toto"
+        skeleton_path = "/Skeleton"
+        stage_path = _get_test_data("usd/project_example/ingested_assets/source/cube.usda")
+        context_names = ("TestShowByTypeA", "TestShowByTypeB")
+        context_a, context_b = [self.__ensure_context(name) for name in context_names]
+        preference_root = "/persistent/exts/lightspeed.trex.viewports.shared.widget/showByType"
+        mesh_preference_a = f"{preference_root}/{context_names[0]}/Meshes"
+        skeleton_preference_a = f"{preference_root}/{context_names[0]}/Skeletons"
+        mesh_preference_b = f"{preference_root}/{context_names[1]}/Meshes"
+        skeleton_preference_b = f"{preference_root}/{context_names[1]}/Skeletons"
+        kinds = _type_visibility._scene_kinds()
+        live_paths = [
+            f"/app/viewport/usdcontext-{context}/scene/{kind}/visible" for context in context_names for kind in kinds
+        ]
+        saved_paths = [
+            f"{preference_root}/{context}/{kind.capitalize()}" for context in context_names for kind in kinds
+        ]
+        previous_settings = {path: settings.get(path) for path in (*saved_paths, *live_paths)}
+
+        def visibility(context, path=mesh_path):
+            return UsdGeom.Imageable.Get(context.get_stage(), path).ComputeVisibility()
+
+        window = None
+        try:
+            # Kit retains its stage-open filters between runs, so open the fixtures with all types shown.
+            for path in live_paths:
+                settings.set(path, True)
+            # Both contexts start with a visible mesh. Add an authored-visible skeleton to the first stage.
+            for context in (context_a, context_b):
+                print(f"[show by type] Opening stage in {context.get_name()}", flush=True)
+                success, error = await context.open_stage_async(stage_path)
+                print(f"[show by type] Stage opened in {context.get_name()}", flush=True)
+                self.assertTrue(success, error)
+            stage = context_a.get_stage()
+            with Usd.EditContext(stage, stage.GetSessionLayer()):
+                UsdSkel.Skeleton.Define(stage, skeleton_path).CreateVisibilityAttr(UsdGeom.Tokens.inherited)
+            del stage
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
+
+            # Start with no live visibility and no saved Skeletons choice for the first viewport.
+            settings.set(mesh_preference_a, True)
+            settings.destroy_item(skeleton_preference_a)
+            settings.set(mesh_preference_b, False)
+            settings.set(skeleton_preference_b, False)
+            for path in live_paths:
+                settings.destroy_item(path)
+            print("[show by type] Creating viewport pair", flush=True)
+            window, widgets = await self.__setup_widget(context_names=context_names)
+            print("[show by type] Viewport pair ready", flush=True)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.inherited)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.inherited)
+            self.assertIsNone(settings.get(skeleton_preference_a))
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.invisible)
+
+            # Open Show By Type in the first viewport. Meshes and Skeletons both start checked.
+            displays = ui_test.find_all(f"{window.title}//Frame/**/Menu[*].text=='Display'")
+            self.assertEqual(len(displays), 2)
+            print("[show by type] Opening menu 1", flush=True)
+            show_by_type = await self.__open_show_by_type(displays[0])
+            print("[show by type] Menu 1 opened", flush=True)
+            mesh_rows = [
+                row
+                for row in show_by_type.find_all("**/")
+                if isinstance(row.widget, ui.MenuItem) and row.widget.text == "Meshes"
+            ]
+            self.assertEqual(len(mesh_rows), 1)
+            meshes = show_by_type.find_menu("Meshes")
+            skeletons = show_by_type.find_menu("Skeletons")
+            self.assertIsNotNone(meshes)
+            self.assertIsNotNone(skeletons)
+            self.assertTrue(meshes.widget.delegate.selected)
+            self.assertTrue(skeletons.widget.delegate.selected)
+
+            # The first click hides meshes and updates both the menu and saved preference.
+            print("[show by type] Clicking Meshes", flush=True)
+            await meshes.click()
+            print("[show by type] Meshes click returned", flush=True)
+            await ui_test.human_delay()
+            self.assertFalse(meshes.widget.delegate.selected)
+            self.assertIs(settings.get(mesh_preference_a), False)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+
+            # One click also hides the initially visible skeleton and saves the unchecked state.
+            print("[show by type] Clicking Skeletons", flush=True)
+            await skeletons.click()
+            print("[show by type] Skeletons click returned", flush=True)
+            await ui_test.human_delay()
+            self.assertFalse(skeletons.widget.delegate.selected)
+            self.assertIs(settings.get(skeleton_preference_a), False)
+            self.assertEqual(visibility(context_a, skeleton_path), UsdGeom.Tokens.invisible)
+
+            # Showing meshes in the second viewport leaves the first viewport's meshes hidden.
+            print("[show by type] Opening menu 2", flush=True)
+            show_by_type = await self.__open_show_by_type(displays[1])
+            print("[show by type] Menu 2 opened", flush=True)
+            meshes = show_by_type.find_menu("Meshes")
+            self.assertIsNotNone(meshes)
+            self.assertFalse(meshes.widget.delegate.selected)
+            print("[show by type] Clicking Meshes", flush=True)
+            await meshes.click()
+            print("[show by type] Meshes click returned", flush=True)
+            await ui_test.human_delay()
+            self.assertTrue(meshes.widget.delegate.selected)
+            self.assertIs(settings.get(mesh_preference_b), True)
+            self.assertIs(settings.get(mesh_preference_a), False)
+            self.assertEqual(visibility(context_b), UsdGeom.Tokens.inherited)
+            self.assertEqual(visibility(context_a), UsdGeom.Tokens.invisible)
+
+            # Hide the viewport previews, then reopen both stages with opposite Meshes choices saved.
+            for widget in widgets:
+                print(f"[show by type] Hiding {widget.viewport_id}", flush=True)
+                widget.show(False)
+                print(f"[show by type] Hidden {widget.viewport_id}", flush=True)
+            for context, expected in ((context_a, UsdGeom.Tokens.invisible), (context_b, UsdGeom.Tokens.inherited)):
+                print(f"[show by type] Opening stage in {context.get_name()}", flush=True)
+                success, error = await context.open_stage_async(stage_path)
+                print(f"[show by type] Stage opened in {context.get_name()}", flush=True)
+                self.assertTrue(success, error)
+                self.assertEqual(visibility(context), expected)
+        finally:
+            if window is not None:
+                print("[show by type] Destroying viewport pair", flush=True)
+                await self.__destroy(window, widgets)
+                print("[show by type] Viewport pair destroyed", flush=True)
+            # Unsubscribe before restoring settings so the test bindings cannot rewrite them.
+            for name in context_names:
+                binding = _viewport_extension._VISIBILITY_BY_CONTEXT.pop(name, None)
+                if binding is not None:
+                    binding.destroy()
+            for context in (context_a, context_b):
+                print(f"[show by type] Closing {context.get_name()}", flush=True)
+                await context.close_stage_async()
+                print(f"[show by type] Closed {context.get_name()}; releasing Hydra engines", flush=True)
+                omni.usd.release_all_hydra_engines(context)
+                print(f"[show by type] Hydra engines released for {context.get_name()}", flush=True)
+            for path, value in previous_settings.items():
+                if value is None:
+                    settings.destroy_item(path)
+                else:
+                    settings.set(path, value)
+
+        print("[show by type] Cleanup and setting restoration finished", flush=True)
+        self.assertEqual({path: settings.get(path) for path in previous_settings}, previous_settings)
 
     async def test_terminal_remix_failure_dialog_requests_quit_for_each_dismissal_path(self):
         """Request app exit for every user-visible way to dismiss a terminal Remix failure."""
