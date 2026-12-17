@@ -98,6 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6097: Fixed missing spotlight cone rays after restoring a selected light by initializing rebuilt manipulators from the current selection.
 - REMIX-6200: Fixed Stage Manager nickname restoration to remove the resolved source prim's project-layer nickname with undo support and check that same source for menu enablement.
 - Fixed Show By Type checkmarks and remembered Cameras, Skeletons, Audio, and Meshes visibility separately for each USD context.
+- Fixed `install_hooks` so that the lint-on-push hook no longer replaces the Git LFS pre-push hook (needs Git 2.54 or newer), and recreated a virtual environment that no longer runs
 
 ### Removed
 

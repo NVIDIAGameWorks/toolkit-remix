@@ -21,6 +21,7 @@ if [ -f "${VENV_DIR}/bin/pre-commit" ]; then
 else
     echo "pre-commit not found in .venv, skipping..."
 fi
+git config --remove-section hook.pre-commit-push-stage 2> /dev/null
 
 if [ -n "$CLEAN_VENV" ]; then
     echo ""
@@ -45,4 +46,4 @@ echo "TIP: If you are uninstalling because you had issues, you can try reinstall
 echo ""
 echo "  ./install_hooks.sh -f"
 echo ""
-echo "This replaces existing hooks and often resolves conflicts with legacy hooks."
+echo "This replaces an existing commit hook and often resolves conflicts with legacy hooks."
