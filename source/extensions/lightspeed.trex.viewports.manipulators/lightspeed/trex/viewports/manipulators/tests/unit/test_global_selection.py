@@ -316,6 +316,34 @@ class TestGlobalSelection(AsyncTestCase):
         # Assert
         self.assertEqual(["/World/Mesh"], viewport_api.usd_context.selection.selected_paths)
 
+    async def test_cancel_prim_selection_for_requesting_viewport_ignores_late_pick_result(self):
+        # Arrange
+        selection = GlobalSelection()
+        viewport_api = _ViewportApi()
+        viewport_api.usd_context.selection.selected_paths = ["/World/Existing"]
+        pick_callback = self._start_click(selection, viewport_api)
+
+        # Act
+        selection.cancel_prim_selection(viewport_api)
+        pick_callback(["/World/Mesh"])
+
+        # Assert
+        self.assertEqual(["/World/Existing"], viewport_api.usd_context.selection.selected_paths)
+
+    async def test_cancel_prim_selection_for_other_viewport_keeps_pending_pick(self):
+        # Arrange
+        selection = GlobalSelection()
+        viewport_api = _ViewportApi()
+        other_viewport_api = _ViewportApi()
+        pick_callback = self._start_click(selection, viewport_api)
+
+        # Act
+        selection.cancel_prim_selection(other_viewport_api)
+        pick_callback(["/World/Mesh"])
+
+        # Assert
+        self.assertEqual(["/World/Mesh"], viewport_api.usd_context.selection.selected_paths)
+
     async def test_mesh_selection_change_after_new_prim_pick_is_allowed(self):
         # Arrange
         selection = GlobalSelection()

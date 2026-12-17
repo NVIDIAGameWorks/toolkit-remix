@@ -31,6 +31,11 @@ class SelectionDefault(IManipulator):
         self.__selection_start_paths = None
         self.__selection_start_manipulator_token = None
 
+    def destroy(self):
+        # HdRemix can complete a pick request after this viewport is destroyed.
+        GlobalSelection.get_instance().cancel_prim_selection(self.viewport_api)
+        super().destroy()
+
     def __reset_state(self):
         self.__selection_args = None
         self.__selection_start_paths = None
