@@ -46,11 +46,22 @@ The window fills the prompts from the open project and the app settings:
 - Game path: the parent of the folder that the project `deps` link resolves to, when that folder is named `rtx-remix`.
 - MCP server URL: the `/exts/lightspeed.trex.mcp.core/endpoint` setting. `lightspeed.trex.mcp.core` sets it only while
   the MCP server of this process listens on that endpoint, also after a port fallback.
-- Agentic Remix skill: `${app}/../skills/rtx-remix-modding/SKILL.md`.
+- Toolkit folder and skills: `${app}/..` and `${app}/../skills`.
+- Game runtime: the version the game's runtime logged in `rtx-remix/logs/remix-dxvk.log`.
 
-The Agentic Remix prompt directs the agent to work on the open project through the Toolkit's MCP tools, not by
-editing the project files.
+The Agentic Remix prompt is the setup prompt built by `agentic_prompt.build_agentic_remix_prompt`. Its steps connect the
+agent to the Toolkit, have it turn on the view tools in the game's `rtx.conf` and tell the user to update a game runtime
+older than 1.7, the oldest one with the view tools, and, when their checkboxes are ticked, install the in-game overlay
+(ARC) and ComfyUI.
 
 A value that is not available stays a placeholder, for example `<game path>` or `<MCP server URL>`. While the window
 is visible, it refreshes the prompts when a project opens or closes, and when a capture is imported. It also refreshes
 them when you select an add-on or click `Copy Prompt`, so the copied prompt always uses the current values.
+
+Every link comes from a setting under `/exts/lightspeed.trex.menu.workfile`:
+
+- `agentic_remix_guide_url` and `ace_mod_kit_url`: the add-ons' pages.
+- `agentic_remix_arc_url`: where the Agentic Remix prompt installs the in-game overlay (ARC) from.
+- `agentic_remix_runtime_install_url`, `agentic_remix_comfy_mcp_url`, `agentic_remix_comfy_install_url` and
+  `agentic_remix_comfy_manager_url`: the pages the prompt sends the agent to for the runtime update, Comfy MCP, ComfyUI
+  on Windows on ARM and ComfyUI Manager.

@@ -15,6 +15,7 @@
 * limitations under the License.
 """
 
+from pathlib import Path
 from typing import TypeVar
 from unittest.mock import Mock, patch
 
@@ -34,6 +35,7 @@ from lightspeed.trex.menu.workfile.setup_ui import SetupUI
 from omni.flux.utils.tests.context_managers import open_test_project
 
 _MCP_ENDPOINT_SETTING = "/exts/lightspeed.trex.mcp.core/endpoint"
+_PROMPT_LABEL = "Add-Ons//Frame/**/Label[*].name=='Monospace'"
 
 # NOTE: This can be swapped out with typing.Self once we update our version of typing.
 AsyncTestMenuT = TypeVar("AsyncTestMenuT", bound="AsyncTestMenu")
@@ -177,17 +179,58 @@ class TestWorkFileBurgerMenu(omni.kit.test.AsyncTestCase):
 
         # Assert
         self.assertIn("I want to mod testGame - Direct3D 9 with RTX Remix.", agentic_remix_prompt)
-        self.assertIn("Add its MCP server to your settings: http://127.0.0.1:18019/mcp/", agentic_remix_prompt)
+        self.assertIn("- MCP server: http://127.0.0.1:18019/mcp/", agentic_remix_prompt)
+        # The test project has no link to a game.
+        self.assertIn("The Toolkit can't find the game of the open project.", agentic_remix_prompt)
         self.assertIn("I want to mod testGame - Direct3D 9.", ace_mod_kit_prompt)
         self.assertIn("The game files are located here: <game path>", ace_mod_kit_prompt)
         self.assertIn("I want to mod <game name>.", closed_ace_mod_kit_prompt)
         self.assertIn("I want to mod <game name> with RTX Remix.", closed_agentic_remix_prompt)
-        self.assertIn("Add its MCP server to your settings: <MCP server URL>", closed_agentic_remix_prompt)
+        self.assertIn("- MCP server: <MCP server URL>", closed_agentic_remix_prompt)
+        self.assertIn("No project is open in the Toolkit.", closed_agentic_remix_prompt)
+
+    async def test_add_ons_options_change_the_agentic_remix_prompt(self):
+        # Arrange
+        self.addCleanup(self._hide_window, "Add-Ons")
+        overlay_box = "Add-Ons//Frame/**/CheckBox[*].identifier=='add_on_option_overlay'"
+
+        async with AsyncTestMenu() as menu:
+            await menu.click("agentic_remix")
+            without_overlay = omni.kit.ui_test.find(_PROMPT_LABEL).widget.text
+
+            # Act
+            await omni.kit.ui_test.find(overlay_box).click()
+            await omni.kit.ui_test.human_delay()
+            with_overlay = omni.kit.ui_test.find(_PROMPT_LABEL).widget.text
+            await omni.kit.ui_test.find(overlay_box).click()
+            await omni.kit.ui_test.human_delay()
+
+        # Assert
+        self.assertNotIn("Install the in-game overlay", without_overlay)
+        self.assertIn("Install the in-game overlay", with_overlay)
+
+    async def test_add_ons_show_the_headless_toolkit_in_file_explorer(self):
+        # The headless Toolkit needs less VRAM; the link finds its launcher instead of the user searching for it.
+        self.addCleanup(self._hide_window, "Add-Ons")
+        link = "Add-Ons//Frame/**/Label[*].text=='Show the headless Toolkit in File Explorer'"
+
+        # Stop at the OS: File Explorer selects the launcher with `/select,`, and without it runs the launcher.
+        with patch("omni.flux.utils.common.path_utils.subprocess") as subprocess_mock:
+            async with AsyncTestMenu() as menu:
+                await menu.click("agentic_remix")
+                await omni.kit.ui_test.find(link).click()
+
+        subprocess_mock.call.assert_called_once()
+        command = subprocess_mock.call.call_args.args[0]
+        self.assertEqual(command[:2], ("explorer", "/select,"))
+        launcher = Path(command[2])
+        self.assertEqual(launcher.name, "lightspeed.app.trex.stagecraft.headless.bat")
+        self.assertTrue(launcher.is_file())
 
     async def test_add_ons_refresh_the_visible_prompt_when_a_capture_is_imported(self):
         # Arrange
         self.addCleanup(self._hide_window, "Add-Ons")
-        prompt_label = "Add-Ons//Frame/**/Label[*].name=='Monospace'"
+        prompt_label = _PROMPT_LABEL
 
         async with AsyncTestMenu() as menu:
             async with open_test_project("usd/project_example/combined.usda", "lightspeed.trex.app.resources"):

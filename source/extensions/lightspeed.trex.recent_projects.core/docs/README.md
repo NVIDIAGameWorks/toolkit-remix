@@ -11,6 +11,9 @@ details.
 - Locate project thumbnails.
 - List the recent projects whose files still exist, newest first, for the `get_recent_projects` route of
   `lightspeed.trex.service.core`.
+- Keep the recent-project file in this app's documents folder, or in the one of the app named by the
+  `/exts/lightspeed.trex.recent_projects.core/app_name_override` setting when it isn't blank. The headless Toolkit
+  sets `RTX Remix`, so it lists and adds to the windowed Toolkit's recent projects.
 
 ## Non-Responsibilities
 

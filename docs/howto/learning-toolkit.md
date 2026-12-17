@@ -313,6 +313,7 @@ All of the application executables are located in the
 | Release RTX Remix Toolkit          | `lightspeed.app.trex.bat`                 | The standard version of the RTX Remix Toolkit that is used for production purposes.                                                                                           |
 | Developer RTX Remix Toolkit        | `lightspeed.app.trex_dev.bat`             | A special version of the RTX Remix Toolkit that is used for development purposes. It exposes additional menus and settings that are not available in the release application. |
 | Standalone RTX Remix Ingestion CLI | `lightspeed.app.trex.ingestcraft.cli.bat` | A CLI tool that can be used to ingest assets into the RTX Remix Toolkit without needing to launch the complete RTX Remix Toolkit.                                             |
+| Headless RTX Remix Toolkit | `lightspeed.app.trex.stagecraft.headless.bat` | The RTX Remix Toolkit without a window or viewport, for AI agents. It uses less GPU memory, so it suits running next to the game. See [Using AI Agents with MCP](learning-mcp.md#running-the-toolkit-without-a-window). |
 
 ```{seealso}
 Refer to the

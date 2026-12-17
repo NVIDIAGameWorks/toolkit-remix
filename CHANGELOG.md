@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-5682: Added MCP tools to start and stop the shared job queue. Apply and Revert are refused while an agent script holds the undo history, and pending automatic Apply runs when the script ends. The asset pipeline's material commands no longer go into the user's undo history.
 - REMIX-6629: Added marquee key selection to the curve editor: drag on empty canvas to select keys, Shift-drag to add, and Ctrl-drag to remove.
 - REMIX-5750: Exclude known incompatible Asset Library assets from browsing, search, and selection.
+- REMIX-6701: Added an Agentic Remix setup prompt to the Add-Ons window: the agent connects to the Toolkit, turns on the in-game view tools and can install the overlay (ARC) and ComfyUI. The headless Toolkit shares the windowed Toolkit's recent projects and starts without an error
 
 ### Changed
 

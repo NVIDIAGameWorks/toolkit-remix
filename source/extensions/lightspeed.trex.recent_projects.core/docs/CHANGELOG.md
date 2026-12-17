@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.3.0]
+### Added
+- Added the `app_name_override` setting, so an app can share another Toolkit app's recent projects; the headless Toolkit shares the windowed one's
+
 ## [1.2.0]
 ### Added
 - Added listing the recent projects whose files still exist, newest first
