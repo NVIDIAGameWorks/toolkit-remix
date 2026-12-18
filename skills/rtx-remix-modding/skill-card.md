@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache 2.0 <br>
 ## Use Case: <br>
-Developers, modders, and technical artists use this skill to have an agent mod or remaster classic DirectX 8/9 games with NVIDIA RTX Remix through the Remix Toolkit MCP server: managing projects and USD layers, replacing textures and models, editing materials, lights, and transforms, tagging prims, framing the viewport, and running ComfyUI workflows through the shared job queue. <br>
+Game modders and developers use this skill to have an agent mod or remaster classic DirectX 8/9 games with NVIDIA RTX Remix through the Remix Toolkit MCP server: opening projects, managing USD layers, swapping model and texture assets, editing materials, tags and lights, moving objects, framing the viewport, and running ComfyUI workflows through the shared job queue. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,15 +25,15 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Driving Remix through code mode](references/code-mode.md) <br>
-- [Driving Remix with the direct tools](references/tool-mode.md) <br>
+- [Code mode reference](references/code-mode.md) <br>
+- [Tool mode reference](references/tool-mode.md) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [API Calls, Analysis, Configuration instructions] <br>
-**Output Format:** [Markdown text responses with MCP tool calls (direct tools or code-mode execute blocks)] <br>
+**Output Type(s):** [API Calls, Analysis] <br>
+**Output Format:** [MCP tool calls to the Remix Toolkit, followed by a short plain-language Markdown reply] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Stage edits are saved to USD layers and verified by reading edited values back] <br>
+**Other Properties Related to Output:** [Closing replies are usually two or three sentences without headings, and disclose shared-asset scope caveats and refusals.] <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`) <br>
@@ -42,7 +42,7 @@ Mitigation: Review and scan skill before deployment. <br>
 
 
 ## Evaluation Tasks: <br>
-40 evaluation tasks (37 positive, 3 negative), 1 attempt per task, run in the `k8s-sandbox` environment with each task attempt in its own isolated sandbox pod. Each task was attempted with the skill and without it (baseline). <br>
+41 evaluation tasks (38 positive, 3 negative), 1 attempt per task, run in the `k8s-sandbox` environment with each task attempt in its own isolated sandbox pod. Three-tier evaluation: Tier 1 static validation, Tier 2 semantic deduplication, Tier 3 live agent evaluation against a no-skill baseline. <br>
 
 ## Evaluation Metrics Used: <br>
 Reported benchmark dimensions: <br>
@@ -64,8 +64,6 @@ Underlying evaluation signals used in this run: <br>
 
 
 ## Evaluation Results: <br>
-> **Publication permitted**
-
 > ✅ **Overall verdict: PASS — Recommended for publication**
 
 ### Publication Recommendation
@@ -76,12 +74,12 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 85.8% — baseline ran, but no comparable score was available; uplift unavailable | 86.3% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 100.0% (±0.0 points) | 88.8% → 100.0% (+11.2 points) |
-| Correctness | 60.5% → 87.5% (+27.0 points) | 67.5% → 90.5% (+23.0 points) |
-| Discoverability | 89.1% — baseline ran, but no comparable score was available; uplift unavailable | 89.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 27.1% → 54.9% (+27.8 points) | 32.8% → 55.3% (+22.5 points) |
-| Efficiency | 97.3% — baseline ran, but no comparable score was available; uplift unavailable | 95.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 86.7% — baseline ran, but no comparable score was available; uplift unavailable | 86.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 98.8% → 100.0% (+1.2 points) | 92.7% → 97.6% (+4.9 points) |
+| Correctness | 58.1% → 86.3% (+28.2 points) | 65.9% → 90.7% (+24.8 points) |
+| Discoverability | 89.5% — baseline ran, but no comparable score was available; uplift unavailable | 92.2% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 32.0% → 60.6% (+28.6 points) | 34.2% → 56.2% (+22.0 points) |
+| Efficiency | 97.2% — baseline ran, but no comparable score was available; uplift unavailable | 95.8% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -96,9 +94,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.6% → 94.6% (-3.0 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.3% → 94.5% (-2.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 91.9% → 91.6% (-0.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 92.2% → 91.5% (-0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ### Tier Status
 
@@ -106,7 +104,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 |---|---|---|---|
 | Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 19 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 40 task(s) |
+| Tier 3 | Live agent evaluation | **PASS** | 2 agent(s); 41 task(s) |
 
 ## Skill Version(s): <br>
 Not determined (no version metadata found) <br>
