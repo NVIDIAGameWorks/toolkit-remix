@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [7.2.2]
+### Changed
+- The in-process ingestion test runs with no stage in the default USD context, as in the app after a project is closed.
+
 ## [7.2.1]
 ### Changed
 - `set_material_inputs` tells agents to report a shared `game` material change instead of asking first.

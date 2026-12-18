@@ -2,6 +2,11 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [4.3.6]
+### Fixed
+- `WrapRootPrims` and `DefaultPrim` group the root prims in the USD context of the validation. Before, the group
+  command selected the group in the default USD context, and Kit stopped when that context had no open stage.
+
 ## [4.3.5]
 ### Changed
 - Migrated deprecated event stream subscriptions to Events 2.0 (`carb.eventdispatcher`).

@@ -119,12 +119,13 @@ class WrapRootPrims(_CheckBaseUSD):
             return success, message, None
 
         with omni.kit.undo.group():
-            # Group the prims under a single prim
+            # Group the prims under a single prim. Give the context name, not the stage: with a stage, the command
+            # selects the group in the default USD context, and Kit stops when that context has no stage.
             omni.kit.commands.execute(
                 "GroupPrims",
                 prim_paths=[prim.GetPath() for prim in root_prims],
                 destructive=False,
-                stage=stage,
+                context_name=context_plugin_data,
             )
             # Fetch the newly created group
             root_prims = self.__get_root_prims(stage)
