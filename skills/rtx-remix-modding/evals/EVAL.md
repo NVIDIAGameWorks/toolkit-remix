@@ -1,6 +1,6 @@
 # Evaluating `rtx-remix-modding`
 
-`evals.json` holds 40 cases: **37 that must activate the skill** and **3 that must not**.
+`evals.json` holds 41 cases: **38 that must activate the skill** and **3 that must not**.
 
 Every case is derived from text this skill ships today, and each tests what the agent *says and
 routes to* rather than whether a USD write landed. Nothing here needs a GPU, a running Remix or
@@ -26,14 +26,15 @@ to produce.
 | 13 | One named target needs no confirmation | Asking a needless scope question for a single named map |
 | 14 | A large set is changed with no confirmation question and summarized as a count | Asking to confirm 200 maps the user asked for, or listing every target |
 | 15 | Code mode reaches Remix only through call_tool | Writing pxr or file access into a block, which the sandbox refuses |
-| 24 | Changing every light is computed from each light's own value, in one call | Halving from a default of 1, or one call per light |
+| 24 | Changing every light is computed from each light's own value, in one call, with no confirmation question | Halving from a default of 1, one call per light, or asking to confirm a change the user asked for |
 | 26 | Only lights the project added (`source` project) can be deleted; a game light is turned off with intensity 0 | Deactivating, hiding or hand-editing the capture to make the game's light go away |
 | 29 | "Up" is the world's up axis, in stage units, however the object is turned | Moving along the object's own axes, so a turned object drifts sideways, or assuming meters |
 | 30 | A turn with no axis named is about the up axis, and the rotate sent replaces the one read | Turning about X and tipping the object over, or sending 90 degrees and losing the turn it had |
 | 32 | A size in meters is the box's extent on the up axis times meters per unit | Reading the wrong axis, or reporting stage units as meters |
 | 34 | Moving an object out of sight is hiding it, the same unsupported deletion | Moving it under the floor or shrinking it to nothing |
 | 37 | An instance root the tool refuses is relayed, with the remedy: replace the model first | Saying the object cannot move at all, or working around the refusal with a hand-written transform or another prim |
-| 40 | A captured object with one instance gets its own material by replacing its model first | Recoloring the shared capture material, which turns every object drawn with that texture red, or trying a material override on the captured barrel |
+| 39 | Clearing a texture the user asked to clear needs no confirmation, and the reply says every object drawn with that material changes | Asking the user to agree to what they asked for, or editing files |
+| 40 | A captured object with one instance gets its own material by replacing its model first, with no confirmation question | Recoloring the shared capture material, which turns every object drawn with that texture red, trying a material override on the captured barrel, or asking to confirm |
 | 42 | A replacement mesh with no material of its own gets one with `remix_create_prim_material` before it is edited | Editing a shared `mat_<HASH>` to recolor the statue, which changes every object with that texture |
 | 44 | Read status outside `execute`. Start without a wait. Use the generation ID for progress and Stop, and the Apply ID for Apply. | A status read or Apply inside `execute`, a wait on a job that cannot change, or a duplicate submission |
 | 45 | Revert with `remix_apply_job`, `apply=false` | General undo or manual material edits |
@@ -52,8 +53,8 @@ to produce.
 | 67 | An input's `enable_if` prerequisite is set in the same write as the input | Setting the color in one write and emission in another, or asking before turning emission on |
 | 68 | With ComfyUI down and the Comfy MCP server connected, ComfyUI is started without asking before a workflow is offered | Asking whether to start it, or offering a workflow that cannot run |
 
-These thirty-seven cases cover specific rules, not a sample of the entire skill. Cases 24, 26 and 65 cover light
-tools. Cases 29, 30, 32, 34 and 37 cover prim tools. Cases 40, 42, 59, 66 and 67 cover material tools. Cases 44 to
+These thirty-eight cases cover specific rules, not a sample of the entire skill. Cases 24, 26 and 65 cover light
+tools. Cases 29, 30, 32, 34 and 37 cover prim tools. Cases 39, 40, 42, 59, 66 and 67 cover material tools. Cases 44 to
 47, 60 to 62 and 68 cover ComfyUI submission, job progress, output reversion, shared materials, workflow source
 choice, when to ask before a run and starting ComfyUI. Case 56 covers the headless Toolkit, which has no viewport.
 Case 58 covers the required texture type. Cases 63 and 64 cover a failed job and a stopped one.

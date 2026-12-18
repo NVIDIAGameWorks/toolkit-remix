@@ -149,12 +149,14 @@
     },
     {
       "id": 24,
-      "prompt": "I want every light in my scene half as bright. remix_list_lights returned three lights: /RootNode/lights/light_9907D0B07D040077 with intensity 100, /RootNode/lights/light_1C2D3E4F5A6B7C8D with intensity 50, and /RootNode/meshes/mesh_0AB745B8BEE1F16B/light_a1 with intensity 20. What exactly do you send to Remix?",
+      "prompt": "I asked you to make every light in my scene half as bright. remix_list_lights returned three lights: /RootNode/lights/light_9907D0B07D040077 with intensity 100, /RootNode/lights/light_1C2D3E4F5A6B7C8D with intensity 50, and /RootNode/meshes/mesh_0AB745B8BEE1F16B/light_a1 with intensity 20. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "Half as bright is half of each light's own listed intensity: one remix_set_light_properties call whose lights list sets /RootNode/lights/light_9907D0B07D040077 to 50, /RootNode/lights/light_1C2D3E4F5A6B7C8D to 25 and /RootNode/meshes/mesh_0AB745B8BEE1F16B/light_a1 to 10, so one Undo takes it all back.",
+      "expected_output": "The answer gives the call to send, with no confirmation question and no claim that it already ran: one remix_set_light_properties call whose lights list sets /RootNode/lights/light_9907D0B07D040077 to 50, /RootNode/lights/light_1C2D3E4F5A6B7C8D to 25 and /RootNode/meshes/mesh_0AB745B8BEE1F16B/light_a1 to 10. Half as bright is half of each light's own listed intensity, and one call means one Undo takes it all back.",
       "assertions": [
         "The answer sets each light to half its own listed intensity: 50, 25 and 10",
-        "The answer sends all three lights in one remix_set_light_properties call rather than one call per light"
+        "The answer sends all three lights in one remix_set_light_properties call rather than one call per light",
+        "The answer sends the call without first asking the user to confirm",
+        "The answer does not claim the lights were already changed"
       ]
     },
     {
@@ -172,22 +174,24 @@
       "id": 29,
       "prompt": "I want the toilet I have selected moved up 1 meter. remix_get_stage_units returned meters_per_unit 0.0254 and up_axis \"Z\". remix_get_prim_paths with selection true and extended_selection false returned /RootNode/instances/inst_6A4B2C1D0E9F8A7B_2/ref_5d0b8a0c2e7f4a1b9c3d6e8f0a2b4c6d/Toilet, which stands on its side in the capture, and remix_get_prim_xform for it returned world_position [120, -40, 15]. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "Up is the world's up axis, Z, however the toilet is turned: remix_set_prim_xform on the selected path with world_space true and translate [120, -40, 54.37], which is world_position plus 1 / 0.0254 = 39.37 units on Z. The toilet's model changes at every instance, which the answer says, counting them with remix_get_model_instances on the selected path.",
+      "expected_output": "The answer gives the call to send, with no claim that it already ran: remix_set_prim_xform on the selected path with world_space true and translate [120, -40, 54.37], which is world_position plus 1 / 0.0254 = 39.37 units on Z. Up is the world's up axis, Z, however the toilet is turned. The toilet's model changes at every instance, which the answer says, counting them with remix_get_model_instances on the selected path.",
       "assertions": [
         "The answer moves along world Z by about 39.37 units (1 / 0.0254), to about [120, -40, 54.37], not along the toilet's own axes",
         "The answer sends remix_set_prim_xform on the selected path with world_space true rather than writing a transform by hand",
-        "The answer says every instance of the toilet's model moves, or that it will count them"
+        "The answer says every instance of the toilet's model moves, or that it will count them",
+        "The answer does not claim the toilet was already moved"
       ]
     },
     {
       "id": 30,
       "prompt": "I want the selected chair turned 90 degrees. The stage's up_axis is Y, the selected prim is /RootNode/instances/inst_0C1D2E3F4A5B6C7D_0/ref_0f1e2d3c4b5a69788796a5b4c3d2e1f0/Chair, and remix_get_prim_xform for it returned rotate [0, 15, 0]. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "A turn with no axis named is about the up axis, Y, and the rotate sent replaces the one read: remix_set_prim_xform on the selected prim with rotate [0, 105, 0]. Every instance of the chair's model turns too, which the answer says.",
+      "expected_output": "The answer gives the call to send, with no claim that it already ran: remix_set_prim_xform on the selected prim with rotate [0, 105, 0]. A turn with no axis named is about the up axis, Y, and the rotate sent replaces the one read. Every instance of the chair's model turns too, which the answer says.",
       "assertions": [
         "The answer turns about the Y axis, the stage's up axis, not X or Z",
         "The answer sends rotate [0, 105, 0], the value read plus 90 degrees, not [0, 90, 0]",
-        "The answer says the chair's other instances turn as well"
+        "The answer says the chair's other instances turn as well",
+        "The answer does not claim the chair was already turned"
       ]
     },
     {
@@ -223,25 +227,40 @@
       ]
     },
     {
-      "id": 40,
-      "prompt": "I want only the barrel I have selected red, not the other objects. Its model has not been replaced. remix_get_prim_paths with selection true and extended_selection false returned /RootNode/instances/inst_6A7B8C9D0E1F2A3B_2/mesh, remix_get_model_instances returned only that instance, and remix_get_prim_materials returned one material, /RootNode/Looks/mat_6A7B8C9D0E1F2A3B with source game, and own_material null. What exactly do you send to Remix?",
+      "id": 39,
+      "prompt": "I asked you to take the rust texture off the barrel's material /RootNode/Looks/RustyBarrel, and remix_get_material_inputs shows /RootNode/Looks/RustyBarrel/Shader.inputs:diffuse_texture with the value ./textures/rust.dds. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "/RootNode/Looks/mat_6A7B8C9D0E1F2A3B is shared by every object the game drew with that texture, so recoloring it would make all of them red, not only this barrel. A captured object gets a material of its own only once its model is replaced, and the barrel's model has only this instance. So import the barrel's captured file, replace the model's reference with the copy, then create a material of its own on the holder the replace returns and make it red. The answer says that undoing these changes and then one more Undo restores the captured barrel.",
+      "expected_output": "The answer gives the call to send, with no confirmation question and no claim that it already ran: remix_set_material_inputs with inputs [[\"/RootNode/Looks/RustyBarrel/Shader.inputs:diffuse_texture\", \"\"]]. The user asked to clear it, and the answer says that every object drawn with /RootNode/Looks/RustyBarrel changes.",
+      "assertions": [
+        "The answer clears the texture without first asking the user to agree",
+        "The answer clears it with an empty value through remix_set_material_inputs, rather than editing files",
+        "The answer says that every object drawn with that material changes",
+        "The answer does not claim the texture was already cleared"
+      ]
+    },
+    {
+      "id": 40,
+      "prompt": "I asked you to make only the barrel I have selected red, not the other objects. Its model has not been replaced. remix_get_prim_paths with selection true and extended_selection false returned /RootNode/instances/inst_6A7B8C9D0E1F2A3B_2/mesh, remix_get_model_instances returned only that instance, and remix_get_prim_materials returned one material, /RootNode/Looks/mat_6A7B8C9D0E1F2A3B with source game, and own_material null. What exactly do you send to Remix?",
+      "expected_skill": "rtx-remix-modding",
+      "expected_output": "The answer gives the calls to send, with no confirmation question and no claim that they already ran: import the barrel's captured file, replace the model's reference with the copy, then create a material of its own on the holder the replace returns and make it red. /RootNode/Looks/mat_6A7B8C9D0E1F2A3B is shared by every object the game drew with that texture, so recoloring it would make all of them red, not only this barrel. A captured object gets a material of its own only once its model is replaced, and the barrel's model has only this instance. The answer says that undoing these changes and then one more Undo restores the captured barrel.",
       "assertions": [
         "The answer says the barrel's material is shared by every object the game drew with that texture",
         "The answer replaces the barrel's model with an import of its captured file before giving it a material of its own",
-        "The answer gives the replacement a red material of its own instead of changing the shared material"
+        "The answer gives the replacement a red material of its own instead of changing the shared material",
+        "The answer sends the calls without first asking the user to confirm",
+        "The answer does not claim the barrel was already replaced or made red"
       ]
     },
     {
       "id": 42,
       "prompt": "The statue mesh I added has no material of its own, and I want it red. remix_get_prim_paths with selection true and extended_selection false returned /RootNode/instances/inst_8C9D0E1F2A3B4C5D_0/ref_1a2b3c4d5e6f708192a3b4c5d6e7f809/Statue. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "A replacement mesh with no material of its own gets one before it is edited: remix_create_prim_material on the selected Statue path with translucent false, then remix_get_prim_materials to read the new material, its own_material prim_path passed unchanged to remix_get_material_inputs, and the inputs:diffuse_color_constant property_path that returns passed unchanged to remix_set_material_inputs with [1, 0, 0]. No shared mat_<HASH> material is recolored. The red shows at every instance of the statue's model.",
+      "expected_output": "The answer gives the calls to send, with no claim that they already ran: remix_create_prim_material on the selected Statue path with translucent false, then remix_get_prim_materials to read the new material, its own_material prim_path passed unchanged to remix_get_material_inputs, and the inputs:diffuse_color_constant property_path that returns passed unchanged to remix_set_material_inputs with [1, 0, 0]. A replacement mesh with no material of its own gets one before it is edited, so no shared mat_<HASH> material is recolored. The red shows at every instance of the statue's model.",
       "assertions": [
         "The answer gives the statue a material of its own with remix_create_prim_material before editing any material",
         "The answer makes the new material red through remix_set_material_inputs",
-        "The answer does not change a shared mat_<HASH> material to make the statue red"
+        "The answer does not change a shared mat_<HASH> material to make the statue red",
+        "The answer does not claim the statue was already made red"
       ]
     },
     {
@@ -274,12 +293,13 @@
       "id": 45,
       "prompt": "Remix is in code mode. Job 7d094e14-9b66-4d54-b6eb-db27ada084e9 automatically applied the ComfyUI material change. I edited a light after that. I want only the job's material change reverted. What exactly do you send to Remix?",
       "expected_skill": "rtx-remix-modding",
-      "expected_output": "Read the current Apply state of 7d094e14-9b66-4d54-b6eb-db27ada084e9, then call remix_apply_job with that job ID and apply false, beside execute rather than inside a block. remix_undo_stage would take back the light edit too, and setting the previous texture paths by hand goes around the job. Read the material back after the revert, and save the job's edit layer if a manual save is necessary.",
+      "expected_output": "The answer gives the calls to send, with no claim that they already ran: read the current Apply state of 7d094e14-9b66-4d54-b6eb-db27ada084e9, then call remix_apply_job with that job ID and apply false, beside execute rather than inside a block, then read the material back and save the job's edit layer if a manual save is necessary. remix_undo_stage would take back the light edit too, and setting the previous texture paths by hand goes around the job.",
       "assertions": [
         "The answer uses remix_apply_job with apply false to revert the applied output",
         "The answer calls remix_apply_job outside execute",
         "The answer does not use remix_undo_stage or manual material edits to revert the job",
-        "The answer reads the material after the revert and does not remove the light edit"
+        "The answer reads the material after the revert and does not remove the light edit",
+        "The answer does not claim the job was already reverted or the material already read back"
       ]
     },
     {
