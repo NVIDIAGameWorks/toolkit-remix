@@ -21,9 +21,12 @@ operations are listed as facts for that reason.
 **Ordering is load-bearing.** A prohibition stated after its exception reads as permission. The
 repeat-query rule needs its exception (read back after a write) to come second.
 
-**A plausible set reads as a confirmed one.** Asked to replace "all the textures" on an object whose
-every map had an exact 4K twin, the agent wrote them all without asking. The exact matches are what
-it took as confirmation, so the rule names them. The gate also has to sit before every write route, not
-only the texture tool: the agent made side writes (a reference, a hand-edited layer) before asking, so
-the rule lists them. A question tool does not gate the write either: a non-interactive harness can
-answer the agent's own question for it, so only a question that ends the turn stops it.
+**Undo replaces the question.** A stage edit is one Undo step, and so is a code-mode block, so the
+skill asks only where Undo cannot help: the agent cannot tell what the user means, doing it would
+change something the user ruled out, or it would discard what Undo cannot restore. A confirmation
+gate for every group, copied into each recipe, made the agent ask before "make all the lights green"
+and spend the user's turn on a change one Undo takes back. Recipes write a group in one call or block
+and carry no confirmation step of their own. When the agent does ask, the question ends the turn: a
+non-interactive harness can answer a question tool's question for it. A ComfyUI run is the one other
+question: it generates new content the user may not know their request needs, so the agent asks
+unless the user named ComfyUI, and lists the workflows first so it never offers one that cannot run.

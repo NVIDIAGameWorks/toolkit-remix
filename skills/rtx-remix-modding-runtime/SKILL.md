@@ -167,10 +167,9 @@ block returns up to 20,000 characters, about 40 meshes.
 - A read, such as a material's textures, can go in the block that looks.
 - A write goes in a later block, once you have read the mesh's `caveats`: they say whether the
   edit reaches what the game draws.
-- A write to several meshes the user did not name one by one, such as the parts you took for one
-  object or everything in view, is to a set the user has not seen. Reply with what would change,
-  ask, and end the turn, as `rtx-remix-modding` says for any group. Selecting the set first shows
-  it to the user in the Toolkit.
+- A write to several meshes, such as the parts you took for one object or everything in view, is a
+  group: change it as `rtx-remix-modding` says for any group. Selecting the set shows the user what
+  you changed in the Toolkit.
 
 `remix_set_selection` replaces the Toolkit's selection with the prims in its `prim_paths` list. The
 Toolkit reads a selected instance back as its mesh and its material, which is what the
@@ -183,4 +182,4 @@ recipe takes the `instance_prim`s.
 End with a short plain reply, in the user's words rather than field names: the answer, or what
 changed, first; then what else the selection or the edit covers, such as other walls, the other
 models of a replacement or a part left out; then the caveats that bear on the request. Together
-these are the closing sentence `rtx-remix-modding` asks for: none is dropped to keep it short.
+these are the reply `rtx-remix-modding` asks for.

@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [1.8.1]
+### Changed
+- The Agentic Remix prompt installs the in-game overlay (ARC) from the first page in the `agentic_remix_arc_urls` setting that opens, which replaces `agentic_remix_arc_url`. The agent checks the pages before it clones, because git asks for a GitHub sign-in at a repository that doesn't exist
+
 ## [1.8.0]
 ### Added
 - The Agentic Remix add-on builds a setup prompt from the open project, with checkboxes for the in-game overlay (ARC) and ComfyUI. The agent also turns on the view tools in the game's `rtx.conf`, and tells the user to update a game runtime older than 1.7

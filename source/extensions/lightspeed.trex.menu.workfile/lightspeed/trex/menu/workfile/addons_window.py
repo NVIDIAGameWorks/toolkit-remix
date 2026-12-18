@@ -185,7 +185,7 @@ def _get_agentic_remix_facts(info: ProjectInfo) -> PromptFacts:
         toolkit_folder=_resolve_app_path(".."),
         skills_folder=_resolve_app_path("../skills"),
         runtime_version=_get_game_runtime_version(game_folder) if game_folder else None,
-        arc_url=_get_setting("agentic_remix_arc_url"),
+        arc_urls=tuple(carb.settings.get_settings().get(f"{_SETTINGS_ROOT}/agentic_remix_arc_urls") or ()),
         runtime_install_url=_get_setting("agentic_remix_runtime_install_url"),
         comfy_mcp_url=_get_setting("agentic_remix_comfy_mcp_url"),
         comfy_install_url=_get_setting("agentic_remix_comfy_install_url"),

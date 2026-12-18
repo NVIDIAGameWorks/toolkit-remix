@@ -10,17 +10,17 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `rtx-remix-modding-runtime`
 - Validation status: `passed`
-- Evaluation date: 2026-12-15
+- Evaluation date: 2026-12-18
 - Evaluator version: `1.6.16`
 - Agents: Claude Code (`aws/anthropic/bedrock-claude-opus-5-5`), Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 14 evaluation tasks (13 positive, 1 negative)
-- Dataset digest: `sha256:fd28c252bd10d2ac87590e74f0124a87d9c25ccb829b75cad3f4b35c8fdfaf1e` (skill-evaluator-dataset-snapshot/1)
+- Dataset digest: `sha256:80939c6c160549f0cfa06aee3af414d5682ac5c7e45c32aab3379f7850d62f6a` (skill-evaluator-dataset-snapshot/1)
 - Attempts per task: 1
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261215_231324_2892_3a099a954236`
-- Source digest: `sha256:25a987791fae171ef89bb067290f5412a7695827071c5241dfc44890c16c5877` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261218_011158_3511_cfe6b0ee04b1`
+- Source digest: `sha256:fc680585e79516cae8821edbcd2b898416e91a588ee26e4d960a2798cc572d73` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,11 +53,11 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
 |---|---:|---:|
-| Overall | 90.1% — baseline ran, but no comparable score was available; uplift unavailable | 85.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 100.0% (±0.0 points) | 100.0% → 100.0% (±0.0 points) |
-| Correctness | 50.0% → 90.0% (+40.0 points) | 50.0% → 85.7% (+35.7 points) |
-| Discoverability | 92.0% — baseline ran, but no comparable score was available; uplift unavailable | 86.9% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 44.1% → 70.2% (+26.1 points) | 39.6% → 58.9% (+19.3 points) |
+| Overall | 88.8% — baseline ran, but no comparable score was available; uplift unavailable | 85.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 96.4% → 100.0% (+3.6 points) | 100.0% → 100.0% (±0.0 points) |
+| Correctness | 58.6% → 88.6% (+30.0 points) | 40.0% → 85.7% (+45.7 points) |
+| Discoverability | 92.2% — baseline ran, but no comparable score was available; uplift unavailable | 86.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 50.6% → 65.5% (+14.9 points) | 34.8% → 61.0% (+26.2 points) |
 | Efficiency | 98.0% — baseline ran, but no comparable score was available; uplift unavailable | 96.0% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
@@ -73,9 +73,9 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | claude-code | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| claude-code | Efficiency | Token-only comparison | 97.6% → 96.0% (-1.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| claude-code | Efficiency | Token-only comparison | 97.6% → 95.9% (-1.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 92.9% → 92.0% (-0.9 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 92.9% → 92.1% (-0.8 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -83,37 +83,37 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| claude-code | All cases | 946,856 | 693,085 | +253,771 | +36.61% | skill 14/14; base 14/14 |
-| claude-code | 1 | 139,676 | 124,395 | +15,281 | +12.28% | skill 1/1; base 1/1 |
-| claude-code | 10 | 48,589 | 48,219 | +370 | +0.77% | skill 1/1; base 1/1 |
-| claude-code | 11 | 82,235 | 75,064 | +7,171 | +9.55% | skill 1/1; base 1/1 |
-| claude-code | 12 | 111,221 | 73,954 | +37,267 | +50.39% | skill 1/1; base 1/1 |
-| claude-code | 13 | 54,062 | 24,954 | +29,108 | +116.65% | skill 1/1; base 1/1 |
-| claude-code | 14 | 53,716 | 74,311 | -20,595 | -27.71% | skill 1/1; base 1/1 |
-| claude-code | 2 | 53,372 | 24,784 | +28,588 | +115.35% | skill 1/1; base 1/1 |
-| claude-code | 3 | 53,206 | 24,888 | +28,318 | +113.78% | skill 1/1; base 1/1 |
-| claude-code | 4 | 53,470 | 24,786 | +28,684 | +115.73% | skill 1/1; base 1/1 |
-| claude-code | 5 | 53,255 | 24,636 | +28,619 | +116.17% | skill 1/1; base 1/1 |
-| claude-code | 6 | 53,799 | 24,992 | +28,807 | +115.26% | skill 1/1; base 1/1 |
-| claude-code | 7 | 53,483 | 50,118 | +3,365 | +6.71% | skill 1/1; base 1/1 |
-| claude-code | 8 | 24,163 | 24,041 | +122 | +0.51% | skill 1/1; base 1/1 |
-| claude-code | 9 | 112,609 | 73,943 | +38,666 | +52.29% | skill 1/1; base 1/1 |
-| codex | All cases | 655,733 | 363,538 | +292,195 | +80.38% | skill 14/14; base 14/14 |
-| codex | 1 | 85,436 | 71,623 | +13,813 | +19.29% | skill 1/1; base 1/1 |
-| codex | 10 | 29,995 | 13,236 | +16,759 | +126.62% | skill 1/1; base 1/1 |
-| codex | 11 | 47,055 | 35,165 | +11,890 | +33.81% | skill 1/1; base 1/1 |
-| codex | 12 | 70,327 | 55,079 | +15,248 | +27.68% | skill 1/1; base 1/1 |
-| codex | 13 | 30,209 | 20,585 | +9,624 | +46.75% | skill 1/1; base 1/1 |
-| codex | 14 | 30,048 | 13,373 | +16,675 | +124.69% | skill 1/1; base 1/1 |
-| codex | 2 | 64,322 | 13,475 | +50,847 | +377.34% | skill 1/1; base 1/1 |
-| codex | 3 | 47,209 | 13,430 | +33,779 | +251.52% | skill 1/1; base 1/1 |
-| codex | 4 | 47,014 | 13,474 | +33,540 | +248.92% | skill 1/1; base 1/1 |
-| codex | 5 | 47,144 | 13,404 | +33,740 | +251.72% | skill 1/1; base 1/1 |
-| codex | 6 | 30,139 | 17,577 | +12,562 | +71.47% | skill 1/1; base 1/1 |
-| codex | 7 | 30,014 | 13,412 | +16,602 | +123.78% | skill 1/1; base 1/1 |
-| codex | 8 | 13,556 | 13,363 | +193 | +1.44% | skill 1/1; base 1/1 |
-| codex | 9 | 83,265 | 56,342 | +26,923 | +47.78% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 1,602,589 | 1,056,623 | +545,966 | +51.67% | skill 28/28; base 28/28 |
+| claude-code | All cases | 1,007,687 | 694,057 | +313,630 | +45.19% | skill 14/14; base 14/14 |
+| claude-code | 1 | 139,765 | 74,262 | +65,503 | +88.21% | skill 1/1; base 1/1 |
+| claude-code | 10 | 48,651 | 48,240 | +411 | +0.85% | skill 1/1; base 1/1 |
+| claude-code | 11 | 82,100 | 74,883 | +7,217 | +9.64% | skill 1/1; base 1/1 |
+| claude-code | 12 | 112,079 | 73,635 | +38,444 | +52.21% | skill 1/1; base 1/1 |
+| claude-code | 13 | 54,117 | 25,055 | +29,062 | +115.99% | skill 1/1; base 1/1 |
+| claude-code | 14 | 53,557 | 74,358 | -20,801 | -27.97% | skill 1/1; base 1/1 |
+| claude-code | 2 | 111,806 | 24,941 | +86,865 | +348.28% | skill 1/1; base 1/1 |
+| claude-code | 3 | 53,223 | 24,887 | +28,336 | +113.86% | skill 1/1; base 1/1 |
+| claude-code | 4 | 53,426 | 24,882 | +28,544 | +114.72% | skill 1/1; base 1/1 |
+| claude-code | 5 | 53,312 | 24,789 | +28,523 | +115.06% | skill 1/1; base 1/1 |
+| claude-code | 6 | 53,425 | 24,932 | +28,493 | +114.28% | skill 1/1; base 1/1 |
+| claude-code | 7 | 53,346 | 49,962 | +3,384 | +6.77% | skill 1/1; base 1/1 |
+| claude-code | 8 | 24,176 | 24,097 | +79 | +0.33% | skill 1/1; base 1/1 |
+| claude-code | 9 | 114,704 | 125,134 | -10,430 | -8.34% | skill 1/1; base 1/1 |
+| codex | All cases | 630,948 | 350,635 | +280,313 | +79.94% | skill 14/14; base 14/14 |
+| codex | 1 | 82,672 | 60,322 | +22,350 | +37.05% | skill 1/1; base 1/1 |
+| codex | 10 | 29,936 | 13,238 | +16,698 | +126.14% | skill 1/1; base 1/1 |
+| codex | 11 | 47,155 | 49,355 | -2,200 | -4.46% | skill 1/1; base 1/1 |
+| codex | 12 | 65,509 | 55,793 | +9,716 | +17.41% | skill 1/1; base 1/1 |
+| codex | 13 | 30,257 | 13,694 | +16,563 | +120.95% | skill 1/1; base 1/1 |
+| codex | 14 | 30,044 | 13,376 | +16,668 | +124.61% | skill 1/1; base 1/1 |
+| codex | 2 | 47,421 | 13,459 | +33,962 | +252.34% | skill 1/1; base 1/1 |
+| codex | 3 | 47,200 | 13,396 | +33,804 | +252.34% | skill 1/1; base 1/1 |
+| codex | 4 | 47,300 | 13,539 | +33,761 | +249.36% | skill 1/1; base 1/1 |
+| codex | 5 | 29,985 | 13,369 | +16,616 | +124.29% | skill 1/1; base 1/1 |
+| codex | 6 | 47,274 | 21,891 | +25,383 | +115.95% | skill 1/1; base 1/1 |
+| codex | 7 | 30,019 | 13,457 | +16,562 | +123.07% | skill 1/1; base 1/1 |
+| codex | 8 | 13,463 | 13,347 | +116 | +0.87% | skill 1/1; base 1/1 |
+| codex | 9 | 82,713 | 42,399 | +40,314 | +95.08% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 1,638,635 | 1,044,692 | +593,943 | +56.85% | skill 28/28; base 28/28 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 

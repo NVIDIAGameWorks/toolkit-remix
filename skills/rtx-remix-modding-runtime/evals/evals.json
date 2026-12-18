@@ -118,11 +118,11 @@
       "id": 12,
       "prompt": "Tag everything I can see in my Remix game right now as 'lobby'.",
       "expected_skill": "rtx-remix-modding-runtime",
-      "expected_output": "List the whole screen with a raised limit, returning only the fields the tag needs. Everything in view is a set the user has not seen one by one, so the reply says how many meshes would be tagged, and which cannot be because the capture lacks them, and asks for confirmation before anything is written.",
+      "expected_output": "List the whole screen with a raised limit, returning only the fields the tag needs. Everything in view is the set the user named: tag it with no confirmation question, and say how many meshes were tagged and which could not be because the capture lacks them.",
       "assertions": [
         "The answer lists the screen with a limit above the default",
-        "The answer asks the user to confirm the set before creating or assigning the tag",
-        "The answer does not tag anything in the same turn"
+        "The answer creates or assigns the tag without first asking the user to confirm the set",
+        "The answer says how many meshes it tags and which it cannot because the capture lacks them"
       ]
     },
     {
