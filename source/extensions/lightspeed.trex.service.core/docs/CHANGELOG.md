@@ -1,6 +1,10 @@
 # Changelog
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [7.2.1]
+### Changed
+- `set_material_inputs` tells agents to report a shared `game` material change instead of asking first.
+
 ## [7.2.0]
 ### Added
 - Added `/stagecraft/jobs/scheduler` routes to start or stop the job queue, and `apply_job` answers 409 during an undo-history hold.

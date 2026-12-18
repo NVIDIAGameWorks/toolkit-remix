@@ -34,7 +34,7 @@ _FACTS = PromptFacts(
     skills_folder=Path("C:/RTX Remix/skills"),
     runtime_version="remix-1.7.0",
     # Not the settings' defaults, so a prompt that ignored a setting would fail.
-    arc_url="https://example.com/arc.git",
+    arc_urls=("https://example.com/arc.git", "https://example.org/arc.git"),
     runtime_install_url="https://example.com/install-runtime.html",
     comfy_mcp_url="https://example.com/comfy-mcp",
     comfy_install_url="https://example.com/comfyui-portable",
@@ -133,7 +133,10 @@ class TestAgenticPrompt(omni.kit.test.AsyncTestCase):
         # overlay is published and as its setup changes.
         step = _step(build_agentic_remix_prompt(_FACTS, overlay=True, comfyui=False), "Install the in-game overlay")
 
-        self.assertIn(_FACTS.arc_url, step)
+        for arc_url in _FACTS.arc_urls:
+            self.assertIn(arc_url, step)
+        # git asks for a GitHub sign-in at a repository that doesn't exist, which stalls the agent.
+        self.assertIn("before you clone", step)
         self.assertIn("isn't available", step)
         self.assertIn(f'"{Path("C:/Users/Ada Lovelace/rtx-remix-agent-hud")}"', step)
         self.assertIn("Toolkit folder", step)

@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed Remix Review to record a result for each assigned rule, check imported cross-file links in J01 interaction units, warn when Kit SDK sources are missing, limit follow-up replies to the original thread request and list other new concerns in one summary comment, and exclude speculative, negligible, and out-of-scope findings.
 - REMIX-6583: Endpoint versions can replace endpoints with other operation IDs, also more than one. `PUT /stagecraft/assets/selection` and `PUT /stagecraft/materials/inputs` are now version 2.0 of the selection and texture writes that they replace, and these older versions are deprecated.
 - REMIX-5066: Centralized prim nickname display and editing in `omni.flux.prim_name.core` and `omni.flux.prim_name.widget`. The Selection Tree updates names without a model refresh. The Stage Manager still redraws its tree.
+- Agents using the modding skill no longer ask before changes that Undo reverts or before retrying a transient failure once, ask only when the target is unclear, a change cannot be undone, or a request needs a ComfyUI run the user did not ask for, and keep their replies short and plain
 
 ### Fixed
 

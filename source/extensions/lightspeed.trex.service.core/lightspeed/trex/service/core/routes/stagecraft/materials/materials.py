@@ -95,8 +95,8 @@ class MaterialsService(ServiceBase):
             description=(
                 "Set material inputs, textures included, as one undo step: all of them, or none. To reset an input, "
                 "send its default. A value outside the input's MDL hard range or choices is refused. A material "
-                "whose source is game (see get_prim_materials) is shared by other objects: ask the user before "
-                "changing it."
+                "whose source is game (see get_prim_materials) is shared by other objects, which change too: tell "
+                "the user."
             ),
         )
         @self.router.set_api_version((2, 0), replaces=("override_textures",))

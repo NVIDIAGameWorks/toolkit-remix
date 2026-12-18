@@ -40,9 +40,10 @@ class PromptFacts:
     skills_folder: Path
     # The version the game's runtime logged the last time the game ran, such as `remix-1.7.0`.
     runtime_version: str | None
-    # The pages the prompt sends the agent to, from the window's settings: where the overlay (ARC) installs from, the
-    # runtime install guide, Comfy MCP's Quickstart, ComfyUI's portable install page and the ComfyUI Manager guide.
-    arc_url: str
+    # The pages the prompt sends the agent to, from the window's settings: the overlay (ARC) repository, the runtime
+    # install guide, Comfy MCP's Quickstart, ComfyUI's portable install page and the ComfyUI Manager guide. The overlay
+    # installs from the first of its pages that opens.
+    arc_urls: tuple[str, ...]
     runtime_install_url: str
     comfy_mcp_url: str
     comfy_install_url: str
@@ -84,8 +85,10 @@ def _game(facts: PromptFacts) -> str:
 def _overlay(facts: PromptFacts) -> str:
     # The overlay's own instructions own its setup, so this step stays right before it is published and as it changes.
     return (
-        f"Install the in-game overlay (ARC) if {facts.arc_url} is available; if it isn't, tell me it isn't available "
-        f'yet and skip this step. Get it into "{facts.home / "rtx-remix-agent-hud"}", or update that folder with '
+        f"Install the in-game overlay (ARC) from the first of these pages that opens: {', '.join(facts.arc_urls)}. "
+        "Check them with a web request before you clone, because git asks for a GitHub sign-in at a repository that "
+        "doesn't exist. If none opens, tell me it isn't available yet and skip this step. "
+        f'Get it into "{facts.home / "rtx-remix-agent-hud"}", or update that folder with '
         "`git pull` if it is there. Then set it up for the Toolkit folder above as the repository's instructions for "
         "agents describe, and tell me how I start a session."
     )

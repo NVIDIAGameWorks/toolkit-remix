@@ -61,7 +61,8 @@ them when you select an add-on or click `Copy Prompt`, so the copied prompt alwa
 Every link comes from a setting under `/exts/lightspeed.trex.menu.workfile`:
 
 - `agentic_remix_guide_url` and `ace_mod_kit_url`: the add-ons' pages.
-- `agentic_remix_arc_url`: where the Agentic Remix prompt installs the in-game overlay (ARC) from.
+- `agentic_remix_arc_urls`: the pages of the in-game overlay (ARC) repository. The Agentic Remix prompt installs the
+  overlay from the first one that opens.
 - `agentic_remix_runtime_install_url`, `agentic_remix_comfy_mcp_url`, `agentic_remix_comfy_install_url` and
   `agentic_remix_comfy_manager_url`: the pages the prompt sends the agent to for the runtime update, Comfy MCP, ComfyUI
   on Windows on ARM and ComfyUI Manager.
