@@ -100,6 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - REMIX-6200: Fixed Stage Manager nickname restoration to remove the resolved source prim's project-layer nickname with undo support and check that same source for menu enablement.
 - Fixed Show By Type checkmarks and remembered Cameras, Skeletons, Audio, and Meshes visibility separately for each USD context.
 - Fixed `install_hooks` so that the lint-on-push hook no longer replaces the Git LFS pre-push hook (needs Git 2.54 or newer), and recreated a virtual environment that no longer runs
+- REMIX-6713: Fixed a crash when a model is ingested with the "Current Process" executor after a project is closed.
 
 ### Removed
 

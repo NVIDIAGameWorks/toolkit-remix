@@ -172,8 +172,11 @@ class DefaultPrim(_CheckBaseUSD):
             all_pass = False
         else:
             with omni.kit.undo.group():
-                # Group the prims under a single prim
-                omni.kit.commands.execute("GroupPrims", prim_paths=root_prims_paths, destructive=False, stage=stage)
+                # Group the prims under a single prim. Give the context name, not the stage: with a stage, the command
+                # selects the group in the default USD context, and Kit stops when that context has no stage.
+                omni.kit.commands.execute(
+                    "GroupPrims", prim_paths=root_prims_paths, destructive=False, context_name=context_plugin_data
+                )
                 # Fetch the newly created group
                 root_prims = self.__get_root_prims(stage)
                 group_path = root_prims[0].GetPath() if root_prims else None

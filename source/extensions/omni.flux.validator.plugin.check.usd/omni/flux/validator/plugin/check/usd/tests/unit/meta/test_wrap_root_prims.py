@@ -15,6 +15,8 @@
 * limitations under the License.
 """
 
+from unittest.mock import patch
+
 import omni.usd
 from omni.flux.validator.manager.core import ManagerCore as _ManagerCore
 from omni.flux.validator.plugin.check.usd.meta.wrap_root_prims import WrapRootPrims
@@ -116,6 +118,37 @@ class TestWrapRootPrims(AsyncTestCase):
         await self.__run_fix("usd/wrap_fix.usda", prim_name, True, False)
         await self.__run_fix("usd/wrap_multi_root_fix.usda", prim_name, True, True)
         await self.__run_fix("usd/wrap_multi_root_fix.usda", prim_name, True, False)
+
+    async def test_fix_in_other_context_selects_group_in_that_context(self):
+        # Arrange
+        context_name = "TestWrapRootPrimsOtherContext"
+        # Without a stage in the default context, a regression stops the test process instead of failing this test.
+        await omni.usd.get_context().new_stage_async()
+        other_context = omni.usd.create_context(context_name)
+        try:
+            await other_context.new_stage_async()
+            stage = other_context.get_stage()
+            stage.DefinePrim("/RootA", "Xform")
+            stage.DefinePrim("/RootB", "Xform")
+
+            # Act
+            with patch.object(WrapRootPrims, "on_progress"):
+                success, _, _ = await WrapRootPrims()._fix(WrapRootPrims.Data(), context_name, None)
+            session_layer = stage.GetSessionLayer()
+            root_prims = [
+                str(prim.GetPath())
+                for prim in stage.GetPseudoRoot().GetChildren()
+                if not session_layer.GetPrimAtPath(prim.GetPath())
+            ]
+            other_selection = other_context.get_selection().get_selected_prim_paths()
+        finally:
+            # Do not destroy the context: omni.kit.usd.layers reads it on a later stage event, and Kit stops.
+            await other_context.close_stage_async()
+
+        # Assert
+        self.assertTrue(success)
+        self.assertEqual(root_prims, ["/Group"])
+        self.assertEqual(other_selection, ["/Group"])
 
     async def __run_fix(self, stage_file: str, final_root_prim: str, rename_root_prim: bool, set_default_prim: bool):
         # Arrange
