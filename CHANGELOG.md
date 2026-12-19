@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Show By Type checkmarks and remembered Cameras, Skeletons, Audio, and Meshes visibility separately for each USD context.
 - Fixed `install_hooks` so that the lint-on-push hook no longer replaces the Git LFS pre-push hook (needs Git 2.54 or newer), and recreated a virtual environment that no longer runs
 - REMIX-6713: Fixed a crash when a model is ingested with the "Current Process" executor after a project is closed.
+- Fixed the `rtx-remix-modding` skill failing its NVSkills benchmark by removing eval cases that need a running Toolkit and asking the rest as questions.
 
 ### Removed
 
